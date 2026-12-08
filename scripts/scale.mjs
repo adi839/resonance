@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+/**
+ * Scale check against fixtures/bulk (make it with `npm run fixtures -- --bulk 3000`):
+ * scan throughput, time until the UI shows the library, renderer long tasks (main-thread blocking)
+ * during the scan and while scrolling the full song list, plus a rescan with nothing changed.
+ */
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { _electron as electron } from 'playwright-core'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
+const bulk = join(root, 'fixtures', 'bulk')
+const profile = join(root, '.test-data', 'profile-scale')
+const outDir = join(root, '.test-data', 'scale')
+if (!existsSync(bulk)) throw new Error('Run `npm run fixtures -- --bulk 3000` first')
+rmSync(profile, { recursive: true, force: true })
+mkdirSync(outDir, { recursive: true })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const t0 = Date.now()
+const app = await electron.launch({
+  executablePath: require('electron'),
+  args: [root],
+  cwd: root,
+  env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_USER_DATA: profile, RESONANCE_TEST_FOLDERS: bulk }
+})
+app.process().stdout.on('data', (d) => {
+  for (const line of String(d).split(/\r?\n/)) if (line.includes('[scanner]')) console.log(line.trim())
+})
+const win = await app.firstWindow()
+await win.waitForLoadState('domcontentloaded')
+if (process.env.SCAN_ONLY) {
+  for (;;) {
+    const s = await win.evaluate(() => window.resonance.library.getScanStatus())
+    if (!s.running && s.finishedAt) break
+    await sleep(250)
+  }
+  await sleep(300)
+  await app.close()
+  process.exit(0)
+}
+await win.evaluate(() => {
+  window.__longTasks = []
+  new PerformanceObserver((l) => l.getEntries().forEach((e) => window.__longTasks.push(Math.round(e.duration)))).observe({ type: 'longtask', buffered: true })
+})
+
+let scan
+for (;;) {
+  scan = await win.evaluate(() => window.resonance.library.getScanStatus())
+  if (!scan.running && scan.finishedAt) break
+  await sleep(250)
+}
+const scanMs = scan.finishedAt - scan.startedAt
+const duringScan = await win.evaluate(() => window.__longTasks.splice(0))
+
+// time until the songs count is visible in the sidebar
+const tUi = Date.now()
+await win.waitForFunction((n) => document.body.innerText.replace(/\s+/g, '').includes(`Songs${n}Albums`), scan.added, { timeout: 30000 })
+const uiMs = Date.now() - tUi
+
+await win.evaluate(() => (location.hash = '#/library/songs'))
+await sleep(800)
+const rows = await win.evaluate(() => document.querySelectorAll('[role=row][aria-rowindex]').length)
+// scroll the whole list in steps
+const scrollStats = await win.evaluate(async () => {
+  const el = document.querySelector('main .scroll-overlay')
+  const frames = []
+  let last = performance.now()
+  for (let y = 0; y < el.scrollHeight; y += 900) {
+    el.scrollTop = y
+    await new Promise((r) => requestAnimationFrame(r))
+    const now = performance.now()
+    frames.push(now - last)
+    last = now
+  }
+  frames.sort((a, b) => a - b)
+  return { steps: frames.length, p50: Math.round(frames[Math.floor(frames.length / 2)]), p95: Math.round(frames[Math.floor(frames.length * 0.95)]), max: Math.round(frames[frames.length - 1]) }
+})
+await win.screenshot({ path: join(outDir, 'songs-scrolled.png') })
+const duringScroll = await win.evaluate(() => window.__longTasks.splice(0))
+
+await win.evaluate(() => (location.hash = '#/library/albums'))
+await sleep(800)
+await win.screenshot({ path: join(outDir, 'albums.png') })
+
+// incremental rescan: nothing changed
+const prevFinished = scan.finishedAt
+await win.evaluate(() => window.resonance.library.rescan(false))
+let re
+for (;;) {
+  re = await win.evaluate(() => window.resonance.library.getScanStatus())
+  if (!re.running && re.finishedAt && re.finishedAt !== prevFinished) break
+  await sleep(50)
+}
+const rescanMs = re.finishedAt - re.startedAt
+
+// forced full rescan: every row is rewritten and streamed back to the renderer
+await win.evaluate(() => window.__longTasks.splice(0))
+const prevRe = re.finishedAt
+await win.evaluate(() => window.resonance.library.rescan(true))
+let full
+for (;;) {
+  full = await win.evaluate(() => window.resonance.library.getScanStatus())
+  if (!full.running && full.finishedAt && full.finishedAt !== prevRe) break
+  await sleep(100)
+}
+await sleep(2500) // let the trailing reload land
+const duringFull = await win.evaluate(() => window.__longTasks.splice(0))
+const reloadMs = await win.evaluate(async () => {
+  const t = performance.now()
+  let cursor = 0
+  let n = 0
+  while (cursor != null) {
+    const page = await window.resonance.library.getTracks(cursor, 5000)
+    n += page.rows.length
+    cursor = page.next
+  }
+  return Math.round(performance.now() - t)
+})
+
+const mem = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, mb: Math.round(m.memory.workingSetSize / 1024) })))
+await app.close()
+
+const report = {
+  tracks: scan.added,
+  scanMs,
+  filesPerSec: Math.round(scan.added / (scanMs / 1000)),
+  uiVisibleAfterScanMs: uiMs,
+  renderedRows: rows,
+  longTasksDuringScan: { count: duringScan.length, max: Math.max(0, ...duringScan) },
+  scroll: scrollStats,
+  longTasksDuringScroll: { count: duringScroll.length, max: Math.max(0, ...duringScroll) },
+  noopRescanMs: rescanMs,
+  forcedRescanMs: full.finishedAt - full.startedAt,
+  longTasksDuringForcedRescan: { count: duringFull.length, max: Math.max(0, ...duringFull), all: duringFull },
+  fetchAllTracksMs: reloadMs,
+  memoryMB: mem,
+  totalMs: Date.now() - t0
+}
+writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
+console.log(JSON.stringify(report, null, 2))

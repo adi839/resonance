@@ -1,0 +1,115 @@
+# Resonance — Decisions log
+
+Defaults I picked so I didn't have to ask. Each one can be changed: say the word, or change the setting where
+one exists. Items marked **⚑** are the ones most worth a glance.
+
+## Stack and tooling
+| # | Decision | Why |
+|---|---|---|
+| D1 | Electron: **latest stable at scaffold time**, pinned exactly in `package.json` | Newest Chromium codecs and security fixes. better-sqlite3 prebuilt availability is checked at install; a source build works here (VS 2022 + Python 3.12 present). |
+| D2 | Node tooling: the installed Node 22 / npm 10 | Already on this machine. |
+| D3 | Lists: **TanStack Virtual** (not react-virtuoso) | Headless, works with custom table rows and dnd-kit, tiny. |
+| D4 | UI primitives: **Radix UI** + Tailwind, icons **lucide-react** | Accessible menus, dialogs and sliders out of the box; fully custom styling, no stock-looking widgets. |
+| D5 | Charts: **Recharts** + a custom SVG heatmap | Recharts has no heatmap; a custom grid looks better anyway. |
+| D6 | Drag and drop: **@dnd-kit** | Works with virtualised lists; keyboard-accessible. |
+| D7 | Routing: React Router with **hash history** | Works under `file://` in the packaged app. |
+| D8 | IPC validation: **zod** in main | The renderer is untrusted by design. |
+| D9 | Thumbnails: **sharp** (N-API, prebuilt), 64 / 256 / 640 px **webp**; palettes via node-vibrant's quantizer on sharp-decoded pixels | Fast, runs in a worker thread, no Electron `nativeImage` needed. |
+| D10 | Font: **Inter Variable**, bundled | Works offline; a display optical size for big numbers. |
+| D11 | Fuzzy re-rank: **uFuzzy** | Very small and fast on 20k+ strings; handles typos. |
+
+## Architecture
+| # | Decision | Why |
+|---|---|---|
+| D12 | **Workers open their own SQLite connections** (WAL); main keeps the primary one | The brief says "better-sqlite3 in main". Heavy writes in workers keep the main process responsive. |
+| D13 | Feature extraction in a **hidden renderer window**, not a Node worker | Node has no AAC decoder. Chromium's `decodeAudioData` handles every target format, and a separate process still keeps the UI unblocked. |
+| D14 | The **renderer owns the queue** (shared pure reducer); main persists it | The audio engine is in the renderer; zero IPC latency for skip/seek. |
+| D15 | Renderer keeps a **full in-memory library cache** with delta updates | Sorting and filtering 20k rows in memory is instant; one ~3 MB load at startup, streamed in chunks. |
+| D16 | Media URLs are `resonance://media/<trackId>`, **never file paths** | The renderer cannot read arbitrary files. |
+| D17 | **Soft delete + move detection** for missing files | History, likes and playlist entries survive renames and moves. |
+| D18 | Album identity = normalised title + album artist (or **folder path** when there is no album artist) | Avoids merging every "Greatest Hits" into one album. |
+| D19 | Artist splitting on `;`, `/`, `feat.`, `ft.`, `featuring` only, **not on `&`, `,` or `x`** | Keeps band names intact ("Simon & Garfunkel", "Crosby, Stills & Nash"). |
+
+## Playback
+| # | Decision | Why |
+|---|---|---|
+| D20 ⚑ | **Near-gapless**: two pre-armed `<audio>` decks, early start on a 25 ms timer, 10 ms micro-crossfade | True sample-accurate gapless in Chromium needs whole-file decoding (~100 MB per track). This gets within a few ms and masks the seam. A "precise gapless" album mode (AudioBuffer) is a possible later addition. |
+| D21 | Crossfade **default 0 s** (off); never crossfade consecutive same-album tracks played in order | Albums like live recordings and concept records are meant to flow. |
+| D22 | Normalisation **on by default**, mode **Auto** (album gain in album context played in order, track gain otherwise), target **−18 LUFS**, clipping prevention on | Standard ReplayGain 2.0 reference. When tags are missing, loudness is measured by the analysis worker. |
+| D23 | EQ: 10 bands (31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz), ±12 dB, presets: Flat, Bass Boost, Bass Reducer, Treble Boost, Vocal, Rock, Pop, Jazz, Classical, Electronic, Hip-Hop, Acoustic, Loudness, Late Night; auto pre-amp = −max boost | Matches what people know from Spotify / Windows. |
+| D24 | Volume uses a cubic perceptual curve; seek step ←/→ = **5 s** (Shift = 15 s) | Feels natural. |
+| D25 | Media keys via **SMTC/mediaSession**; `globalShortcut` media keys are an **opt-in** fallback | Global registration steals keys from other apps. |
+| D26 | **Close button exits** by default (tray icon always present while running); "Close to tray" is a setting | Standard Windows behaviour, least surprising. |
+| D27 | ALAC (.m4a lossless) files are indexed but marked **unsupported for playback** | Chromium has no ALAC decoder. Transcoding would need bundled ffmpeg (~80 MB), which seems not worth it for now. |
+| D28 | Main window uses `backgroundThrottling: false` | Audio scheduling must keep running when the window is hidden or minimised. |
+
+## Queue and shuffle
+| # | Decision | Why |
+|---|---|---|
+| D29 | Shuffle = artist spread + nested album spread + ±20% jitter + repair pass + freshness pick of 4 candidates | Spotify 2014 + 2025 ideas combined (see RESEARCH §1). |
+| D30 | Smart Shuffle inserts one recommendation after every **3 or 4** tracks (random), only for contexts with **≥ 10 tracks** | Matches the ~1-in-3 community observation; tiny contexts would be swamped. |
+| D31 | "Play next" goes to the **head** of the priority queue, "Add to queue" to the **tail** | Same as Spotify. |
+| D32 | Autoplay **on by default**; it starts a radio from the last 5 played tracks | Brief requires it, with a toggle. |
+| D33 | History panel keeps the last **500** played items | Plenty, and cheap to persist. |
+| D34 | Player state saved every **5 s**, on pause/track change and on quit | Survives crashes. On restart the track is restored paused. |
+
+## History, stats and recommendations
+| # | Decision | Why |
+|---|---|---|
+| D35 | Counted play at `min(30 s, 50% of duration)` of *heard* time; skip = user moved on before that; early skip < 10 s; completed ≥ 90% or natural end | Brief + Spotify convention; seeking does not count as listening. |
+| D36 | Stats windows: 4 weeks = **28 days**, 6 months = **182 days**, all time = full log | Mirrors Spotify's ranges; locally we really have all time. |
+| D37 | Streak = consecutive **local** days with ≥ 1 counted play | Simple and understandable. |
+| D38 | "Forgotten favourites" = top 10% all-time affinity, no plays in **60+ days** | Same threshold as Repeat Rewind. |
+| D39 | Similarity weights: meta 0.30, co-listening 0.35, audio 0.25, online 0.10, **renormalised over available components** | Works offline and during cold start; co-listening dominates once there is history. |
+| D40 | Co-listening via **NPMI** first; word2vec-style embeddings deferred until ≥ 5,000 play events | Count-based PMI is more stable on one user's data. |
+| D41 | Cold start threshold: **< 20 counted plays** → metadata/audio-only mixes, shown with a note | Brief requirement. |
+| D42 | Daily Mixes regenerate at the **first launch of each local day** (seeded by date) | Stable during the day, fresh tomorrow. |
+| D43 ⚑ | **essentia.js (AGPL-3.0)** is the default feature extractor, behind an interface with an MIT **Meyda** fallback | Best BPM/key quality. AGPL is fine for personal use; switch to the fallback if you ever distribute the app closed-source. |
+| D44 | Feature analysis pauses on battery power, runs at low priority, most-played tracks first | Never competes with playback; useful results arrive early. |
+
+## Online
+| # | Decision | Why |
+|---|---|---|
+| D45 ⚑ | Online master switch **ON** by default, and shown clearly in onboarding: LRCLIB lyrics + Cover Art Archive covers on; Last.fm stays off until you paste a key | These sources need no account and only receive artist/title/album/duration. With the switch off the app is fully offline. |
+| D46 | One `NetClient` choke point: 8 s timeout, per-host rate limits (MB/CAA 1/s, LRCLIB 1 per 350 ms sequential, Last.fm 2/s), `Retry-After` honoured, cached in `http_cache` | Brief: every call optional, timed out, cached and rate-limited. |
+| D47 | Cache TTLs: LRCLIB hit = forever, LRCLIB miss = 7 days, Last.fm similar/tags = 30 days, MusicBrainz = 90 days | Data that rarely changes; misses retried occasionally. |
+| D48 | User-Agent: `Resonance/<version> (personal desktop music player)`; a contact URL can be added in Settings; **your email is never sent** | Identifies the app as the APIs ask, with no personal data. |
+
+## Files and safety
+| # | Decision | Why |
+|---|---|---|
+| D49 | **No writes into music folders** except (a) `.lrc` sidecars when "Save lyrics next to files" is enabled (default **off**) and (b) a future Edit Tags dialog with explicit confirmation | Brief: never modify audio files without explicit consent. |
+| D50 | Edit Tags is a **stretch goal** after M7 (likely node-taglib-sharp) | Not in the milestone list; the app is read-only until then. |
+| D51 | Clear history and Clear cache always show a confirmation dialog | Irreversible. |
+| D52 | Pause history (private session) stops logging play events but still updates "Now playing" | Same as Spotify's private session. |
+
+## Design
+| # | Decision | Why |
+|---|---|---|
+| D53 | Dark theme default; light theme available; "follow system" option | Brief. |
+| D54 | Dynamic colour via `@property`-registered CSS colour variables with 600 ms transitions; palette colours adjusted to keep **WCAG AA** contrast | Smooth gradient morphs between covers and accessible text. |
+| D55 | Visualizer default **on**, subtle bars; off on battery, when reduced motion is preferred, or by setting | Brief. |
+| D56 | Shortcuts: Space play/pause · ←/→ seek · Ctrl+←/→ prev/next · Ctrl+↑/↓ volume · M mute · L like · S shuffle · R repeat · Ctrl+K search · F full-screen Now Playing · Ctrl+Shift+M mini-player · ? help sheet · Esc close | Brief + common conventions. |
+
+## Project
+| # | Decision | Why |
+|---|---|---|
+| D57 | Package name `resonance`, appId `app.resonance.player`, product name **Resonance** | Neutral identifiers. |
+| D58 | Git repository initialised at M1 start with one commit per milestone | Easy to review and roll back. |
+
+## Made during M1
+| # | Decision | Why |
+|---|---|---|
+| D59 | **Tailwind v4, CSS-first** (`@theme inline` tokens in `styles.css`, `@tailwindcss/vite`); no `tailwind.config` / PostCSS files | v4's native setup; tokens live next to the CSS variables they map to. Base rules sit in `@layer base` so utilities can override them. |
+| D60 | **Own palette extractor** (k-means over 48×48 pixels, Vibrant-style swatches) in `shared/core/palette.ts` instead of node-vibrant | No extra dependency, deterministic, unit-tested, runs in the scanner worker while covers are processed. |
+| D61 | Renderer keeps the **whole library in memory** (tracks fetched in 5 000-row pages) and **reloads it on change**, coalesced: ≤ every 2 s while scanning, 250 ms otherwise, immediately when a scan ends | Simplest correct model for M1. Measured at 20 000 tracks: full fetch 0.3 s, async, no long tasks; a forced rescan of all 20 000 rows streams in without blocking the UI. M3 switches to fetching only changed rows when FTS search lands. |
+| D62 | **M1 search is in-memory** (diacritic-folded, all tokens must match, ranked by match position) | A stop-gap so search works now; replaced by FTS5 + trigram in the main process in M3. |
+| D63 | **ALAC files are indexed but marked unplayable** (dimmed, skipped by the player) | Chromium can't decode ALAC. Transcoding needs a bundled decoder; revisit if anyone actually has ALAC files. |
+| D64 | Main content uses an **overlay scrollbar** (native bar hidden, custom thumb) | Album colour tints reach the window edge and no 12 px gutter is reserved; Chromium has no native overlay scrollbars on Windows. |
+| D65 | Hero colour is painted by the **scroll container** (`background-attachment: local`), not by each page | Crossfades between pages because the container persists; one implementation for every header. |
+| D66 | Icon/transport buttons **don't take focus on mouse click** (`mousedown` default prevented); still reachable with Tab | Otherwise clicking Next and then pressing Space would trigger Next again instead of pausing. |
+| D67 | Directory walk reads **16 directories concurrently** with one `readdir` each | 10× faster than a sequential `opendir` walk on Windows (3 000 files: 750 ms → 70 ms). |
+| D68 | Move-detection index is **partial** (`WHERE missing = 1`) and the scanner runs `PRAGMA optimize` after each scan | A full `(missing, size)` index tricked the planner into scanning every track per album on a fresh DB (20 000-track first scan: 24 s → 3 s). |
+| D69 | Window caption buttons, window background and `nativeTheme` follow the app theme | Caption buttons stay visible in light mode. |
+| D70 | Test hooks: `RESONANCE_USER_DATA` (isolated profile), `RESONANCE_TEST_FOLDERS` (pre-seeded folders, skips onboarding), `RESONANCE_TEST_INACTIVE` (shows the window without stealing focus) | Lets `npm run smoke` and `scripts/scale.mjs` drive the real app without touching the user's profile or keyboard focus. |
+| D71 | Renderer bundle is **minified** (electron-vite leaves it unminified by default) | 1.55 MB → 0.61 MB; faster startup parse. |

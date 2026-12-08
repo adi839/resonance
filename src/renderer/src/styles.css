@@ -1,0 +1,210 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* ───────── Design tokens ───────── */
+:root,
+[data-theme='dark'] {
+  --bg: #050506;
+  --bg-elevated: #0f0f12;
+  --surface: #17171b;
+  --surface-hover: #212127;
+  --surface-active: #2a2a31;
+  --line: rgb(255 255 255 / 0.07);
+  --fg: #fafafa;
+  --fg-muted: #a7a7b0;
+  --fg-subtle: #6f6f7a;
+  --accent: #a78bfa;
+  --accent-fg: #0b0712;
+  --shadow-card: 0 8px 24px -8px rgb(0 0 0 / 0.6);
+  --scrollbar: rgb(255 255 255 / 0.14);
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --bg: #e9e9ee;
+  --bg-elevated: #ffffff;
+  --surface: #f3f3f6;
+  --surface-hover: #e9e9ef;
+  --surface-active: #dedee6;
+  --line: rgb(0 0 0 / 0.08);
+  --fg: #111114;
+  --fg-muted: #55555f;
+  --fg-subtle: #85858f;
+  --accent: #7c3aed;
+  --accent-fg: #ffffff;
+  --shadow-card: 0 8px 24px -10px rgb(0 0 0 / 0.25);
+  --scrollbar: rgb(0 0 0 / 0.18);
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-elevated: var(--bg-elevated);
+  --color-surface: var(--surface);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-active: var(--surface-active);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--fg-muted);
+  --color-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+  --shadow-card: var(--shadow-card);
+}
+
+/* Album-art driven colour; registered so gradients interpolate smoothly between covers. */
+@property --hero {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #3b3b46;
+}
+
+/* ───────── Base ───────── */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--accent) 45%, transparent);
+}
+
+/* Layered so Tailwind utilities (e.g. outline-none) can override */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  button {
+    cursor: default;
+  }
+
+  img {
+    -webkit-user-drag: none;
+  }
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin overlay-style scrollbars */
+.scroll-y {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+.scroll-y::-webkit-scrollbar {
+  width: 12px;
+}
+.scroll-y::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+.scroll-y:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar);
+}
+.scroll-x::-webkit-scrollbar {
+  display: none;
+}
+/* Main content: native bar hidden, an overlay thumb is drawn by <ScrollArea> */
+.scroll-overlay {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.scroll-overlay::-webkit-scrollbar {
+  display: none;
+}
+
+/* Skeleton shimmer */
+@keyframes shimmer {
+  from {
+    background-position: -400px 0;
+  }
+  to {
+    background-position: 400px 0;
+  }
+}
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--surface) 0%,
+    var(--surface-hover) 50%,
+    var(--surface) 100%
+  );
+  background-size: 800px 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+/* Now-playing equaliser bars */
+@keyframes eq {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq 0.9s ease-in-out infinite;
+}
+.eq-paused .eq-bar {
+  animation-play-state: paused;
+}
+
+/* Page header gradient fed by --hero */
+.hero-gradient {
+  transition: --hero 700ms ease;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--hero) 78%, transparent) 0%, color-mix(in oklab, var(--hero) 30%, transparent) 62%, transparent 100%);
+}
+/* Page hero tint painted by the scroll container itself: scrolls with the content (attachment: local),
+   reaches under the scrollbar, and crossfades between pages because the container persists. */
+.hero-bg {
+  --hero-h: 420px;
+  transition: --hero 700ms ease;
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--hero) 78%, transparent) 0,
+    color-mix(in oklab, var(--hero) 30%, transparent) calc(var(--hero-h) * 0.62),
+    transparent var(--hero-h)
+  );
+  background-repeat: no-repeat;
+  background-attachment: local;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

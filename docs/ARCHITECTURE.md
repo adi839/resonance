@@ -1,0 +1,658 @@
+# Resonance — Architecture
+
+Status: **draft for review (M0)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
+Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
+
+---
+
+## 1. Processes and threads
+
+```
+┌──────────────────────────────────────── Main process (Node) ────────────────────────────────────────┐
+│ app lifecycle · single-instance lock · AppUserModelId · tray · taskbar thumb buttons · power monitor │
+│ windows: Main, Mini-player, Analysis (hidden)                                                        │
+│ protocol resonance://media/<trackId>  (HTTP Range, 206)    resonance://cover/<hash>/<size>          │
+│ DB: better-sqlite3 primary connection (WAL) · repositories · migrations                              │
+│ services: library · watcher (chokidar) · history · stats · search · playlists · lyrics · settings   │
+│           NetClient (online switch, rate limits, timeouts, http_cache) → LRCLIB, Last.fm, MB, CAA    │
+│ typed IPC router (zod-validated)                                                                     │
+│                                                                                                      │
+│   ├─ worker_thread: scanner      (walk, music-metadata, covers via sharp, palettes, own DB conn)     │
+│   └─ worker_thread: recommender  (affinity, NPMI, similarity, k-means, mixes, own DB conn)           │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+        ▲ IPC (contextBridge, typed)            ▲ IPC                         ▲ IPC
+┌───────┴──────────── Main renderer ────────┐ ┌─┴──────── Mini renderer ──┐ ┌─┴──── Analysis renderer (hidden) ────┐
+│ React UI (Zustand, Tailwind, Framer)      │ │ small always-on-top UI    │ │ decodeAudioData + OfflineAudioCtx    │
+│ AUDIO ENGINE (2× <audio> + Web Audio)     │ │ mirrors player state via  │ │ Web Worker: essentia.js (WASM)       │
+│ queue/shuffle (shared core) · mediaSession│ │ main-process relay        │ │ → features + loudness → main → DB    │
+│ library cache (20k rows in memory)        │ └───────────────────────────┘ └──────────────────────────────────────┘
+└───────────────────────────────────────────┘
+```
+
+Rules:
+- **contextIsolation: true, nodeIntegration: false, sandbox: true** for every renderer. The preload exposes a
+  single typed `window.resonance` object built from `contextBridge`.
+- **The UI thread never does heavy work.** Scanning and recommendation run in `worker_threads`; feature
+  extraction runs in a separate renderer process. The main process only runs short indexed queries
+  (target < 5 ms) and never decodes audio or images.
+- **The main renderer owns playback.** Web Audio lives there. It uses `backgroundThrottling: false`
+  so timers keep running when the window is hidden or the mini-player is showing.
+- **Workers open their own SQLite connections** (WAL mode allows one writer plus concurrent readers). Large
+  writes (scan batches, neighbour caches) happen in workers inside transactions of about 500 rows.
+- The renderer can only reach audio and covers through `resonance://` URLs keyed by **id/hash**, never by
+  file path.
+
+---
+
+## 2. Data flow
+
+**Startup**
+1. Main opens the DB and runs migrations.
+2. Main restores settings and the window, then creates the Main window.
+3. The renderer requests the library snapshot (streamed in chunks of 5k rows) and the saved player state.
+4. The renderer restores the queue, with the current track paused at its saved position.
+5. In the background, main starts the watcher and an incremental scan, and asks the recommender to
+   refresh mixes if they are older than today.
+
+**Scan**
+- The scanner walks folders and diffs `(path, size, mtime)` against the DB.
+- It parses only new or changed files, then:
+  - extracts covers (embedded → folder image), hashes and resizes them (sharp → 64/256/640 webp);
+  - computes the palette;
+  - upserts in batches, posting progress `{phase, done, total}` and deltas `{added, updated, removed}`.
+- Main forwards progress (also to the taskbar progress bar) and deltas to the renderer, which patches its
+  library cache.
+
+**Watcher**
+- chokidar events are debounced (1.5 s, `awaitWriteFinish`) and passed to the scanner as a work batch.
+- Deletions become "missing" (soft delete).
+- A missing file that reappears elsewhere with the same size, duration and tags is treated as a **move**,
+  so its id, history, likes and playlist entries survive renames.
+
+**Playback**
+1. The renderer engine sets `<audio src="resonance://media/123">`.
+2. Main's protocol handler looks up the path and streams the byte range.
+3. Every track end/skip produces a `PlayEvent` (classified in the renderer by the shared classifier).
+4. The event goes to `history.log` → DB (unless history is paused).
+5. The recommender is nudged and does an incremental update after N events.
+
+**Lyrics**
+1. The renderer asks `lyrics.get(trackId)`.
+2. Main tries the sidecar `.lrc` → embedded tags → `lyrics` cache → LRCLIB (through NetClient), then
+   returns parsed lines.
+3. The renderer drives the highlight from `currentTime` on `requestAnimationFrame`.
+
+**Features**
+1. Main queues tracks missing features (priority: play count, then added date) and opens the hidden
+   analysis window.
+2. The window pulls jobs and fetches `resonance://media/<id>` as an ArrayBuffer, decodes, downmixes and
+   analyses it in its worker, then posts results.
+3. Main writes them to `audio_features`.
+
+---
+
+## 3. Database schema (SQLite, better-sqlite3)
+
+`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout=5000;`
+Times are **UTC epoch milliseconds** (INTEGER). Local-time grouping is done in queries with `'localtime'`.
+Normalised strings (`*_norm`) are lowercase, NFKD, with diacritics and punctuation stripped. They are used
+for grouping and matching.
+
+```sql
+-- ───────── Library ─────────
+CREATE TABLE folders (
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1,
+  added_at INTEGER NOT NULL, last_scan_at INTEGER
+);
+
+CREATE TABLE artists (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort_name TEXT, name_norm TEXT NOT NULL UNIQUE,
+  image_cover_id INTEGER REFERENCES covers(id)          -- best album cover, used as artist image
+);
+
+CREATE TABLE covers (
+  id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE,    -- sha1 of original image bytes
+  source TEXT NOT NULL CHECK (source IN ('embedded','folder','caa','custom')),
+  width INTEGER, height INTEGER,
+  palette_json TEXT                                     -- {vibrant, darkVibrant, lightVibrant, muted, darkMuted, lightMuted, dominant}
+);
+
+CREATE TABLE albums (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, title_norm TEXT NOT NULL,
+  album_artist_id INTEGER REFERENCES artists(id),        -- NULL only when unknown
+  group_key TEXT NOT NULL UNIQUE,                       -- title_norm + album_artist (or folder path if no album artist)
+  year INTEGER, is_compilation INTEGER NOT NULL DEFAULT 0,
+  cover_id INTEGER REFERENCES covers(id), added_at INTEGER NOT NULL
+);
+
+CREATE TABLE genres ( id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_norm TEXT NOT NULL UNIQUE );
+
+CREATE TABLE tracks (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE, folder_id INTEGER NOT NULL REFERENCES folders(id),
+  size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL,
+  title TEXT NOT NULL, title_norm TEXT NOT NULL,
+  album_id INTEGER REFERENCES albums(id),
+  artist_display TEXT NOT NULL,                         -- as tagged, e.g. "A feat. B"
+  track_no INTEGER, track_total INTEGER, disc_no INTEGER, disc_total INTEGER, year INTEGER,
+  duration_ms INTEGER NOT NULL, bitrate INTEGER, sample_rate INTEGER, codec TEXT, lossless INTEGER,
+  playable INTEGER NOT NULL DEFAULT 1,                  -- 0 for ALAC etc.
+  rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL,
+  cover_id INTEGER REFERENCES covers(id),
+  meta_source TEXT NOT NULL DEFAULT 'tags' CHECK (meta_source IN ('tags','filename','mixed')),
+  missing INTEGER NOT NULL DEFAULT 0, missing_since INTEGER,
+  added_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX tracks_album ON tracks(album_id, disc_no, track_no);
+CREATE INDEX tracks_added ON tracks(added_at);
+
+CREATE TABLE track_artists (
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  artist_id INTEGER NOT NULL REFERENCES artists(id),
+  role TEXT NOT NULL CHECK (role IN ('primary','featured')), position INTEGER NOT NULL,
+  PRIMARY KEY (track_id, artist_id, role)
+);
+CREATE INDEX track_artists_artist ON track_artists(artist_id);
+
+CREATE TABLE track_genres (
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  genre_id INTEGER NOT NULL REFERENCES genres(id), PRIMARY KEY (track_id, genre_id)
+);
+
+-- ───────── Feedback ─────────
+CREATE TABLE track_feedback (
+  track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  liked_at INTEGER, hidden_at INTEGER, not_interested_at INTEGER
+);
+CREATE TABLE artist_feedback (
+  artist_id INTEGER PRIMARY KEY REFERENCES artists(id), not_interested_at INTEGER
+);
+
+-- ───────── History ─────────
+CREATE TABLE sessions ( id INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL );
+
+CREATE TABLE play_events (
+  id INTEGER PRIMARY KEY,
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  session_id INTEGER NOT NULL REFERENCES sessions(id),
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL,
+  ms_listened INTEGER NOT NULL, duration_ms INTEGER NOT NULL, pct_listened REAL NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('completed','partial','skipped')),
+  counted INTEGER NOT NULL, early_skip INTEGER NOT NULL,
+  end_reason TEXT NOT NULL,                             -- ended|next|prev|select|stop|quit
+  context_type TEXT, context_id TEXT,                   -- album|playlist|artist|search|mix|radio|liked|queue
+  source TEXT NOT NULL                                  -- user|autoplay|smart_shuffle|radio|mix
+);
+CREATE INDEX play_events_time ON play_events(started_at);
+CREATE INDEX play_events_track ON play_events(track_id, started_at);
+CREATE INDEX play_events_session ON play_events(session_id, started_at);
+
+-- denormalised counters, maintained in the same transaction as each insert
+CREATE TABLE track_stats (
+  track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  play_count INTEGER NOT NULL DEFAULT 0, skip_count INTEGER NOT NULL DEFAULT 0,
+  early_skip_count INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0,
+  first_played_at INTEGER, last_played_at INTEGER
+);
+
+-- ───────── Playlists ─────────
+CREATE TABLE playlists (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('manual','smart')),
+  rules_json TEXT,                                      -- smart playlists: {match:'all'|'any', rules:[...], limit, sort}
+  custom_cover_hash TEXT,                               -- NULL → 2×2 collage generated from first 4 albums
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE playlist_tracks (
+  id INTEGER PRIMARY KEY,                               -- allows duplicates of the same track
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  rank TEXT NOT NULL,                                   -- fractional index → O(1) reorder
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX playlist_tracks_order ON playlist_tracks(playlist_id, rank);
+
+-- ───────── Lyrics ─────────
+CREATE TABLE lyrics (
+  track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,                                 -- lrc_file|sylt|embedded_lrc|uslt|lrclib|none
+  synced TEXT, plain TEXT, has_word_timing INTEGER NOT NULL DEFAULT 0,
+  instrumental INTEGER NOT NULL DEFAULT 0, lrclib_id INTEGER,
+  user_offset_ms INTEGER NOT NULL DEFAULT 0,            -- per-track sync adjuster
+  fetched_at INTEGER NOT NULL, retry_after INTEGER       -- negative-cache expiry
+);
+
+-- ───────── Audio features & recommender caches ─────────
+CREATE TABLE audio_features (
+  track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  extractor TEXT NOT NULL, version INTEGER NOT NULL,     -- re-run when the extractor version changes
+  bpm REAL, bpm_confidence REAL, key TEXT, scale TEXT, key_strength REAL,
+  loudness_lufs REAL, energy REAL, danceability REAL, dynamic_complexity REAL,
+  spectral_centroid REAL, spectral_flatness REAL,
+  mfcc_mean BLOB, chroma_mean BLOB,                      -- Float32Array
+  vector BLOB,                                           -- final normalised feature vector (Float32)
+  analyzed_at INTEGER NOT NULL, error TEXT
+);
+
+CREATE TABLE track_neighbors (
+  track_id INTEGER NOT NULL, neighbor_id INTEGER NOT NULL,
+  score REAL NOT NULL, parts_json TEXT,                 -- {meta, co, audio, online} for "Because…" explanations
+  PRIMARY KEY (track_id, neighbor_id)
+) WITHOUT ROWID;
+
+CREATE TABLE mixes (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,                                   -- daily|on_repeat|repeat_rewind|discover|time_capsule|recently_added
+  slot INTEGER NOT NULL DEFAULT 0,                       -- Daily Mix 1..6
+  title TEXT NOT NULL, subtitle TEXT, explanation_json TEXT, seed_json TEXT,
+  cold_start INTEGER NOT NULL DEFAULT 0, generated_at INTEGER NOT NULL, valid_until INTEGER NOT NULL
+);
+CREATE TABLE mix_tracks (
+  mix_id INTEGER NOT NULL REFERENCES mixes(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, track_id INTEGER NOT NULL, novel INTEGER NOT NULL DEFAULT 0,
+  reason_track_id INTEGER,                               -- "because you listened to X"
+  PRIMARY KEY (mix_id, position)
+) WITHOUT ROWID;
+
+-- ───────── Online data ─────────
+CREATE TABLE http_cache (
+  key TEXT PRIMARY KEY, status INTEGER NOT NULL, body TEXT, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE external_similar (
+  source TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('track','artist')),
+  from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, match REAL NOT NULL,
+  PRIMARY KEY (source, kind, from_id, to_id)
+) WITHOUT ROWID;
+CREATE TABLE external_tags (
+  source TEXT NOT NULL, kind TEXT NOT NULL, entity_id INTEGER NOT NULL, tag TEXT NOT NULL, weight REAL NOT NULL,
+  PRIMARY KEY (source, kind, entity_id, tag)
+) WITHOUT ROWID;
+
+-- ───────── App state ─────────
+CREATE TABLE kv ( key TEXT PRIMARY KEY, value_json TEXT NOT NULL ) WITHOUT ROWID;   -- settings, player state, migrations
+
+-- ───────── Search ─────────
+-- word/prefix search, diacritics-insensitive
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  kind UNINDEXED, ref_id UNINDEXED, primary_text, secondary_text, lyrics,
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+-- substring / typo-tolerant fallback (trigram)
+CREATE VIRTUAL TABLE search_tri USING fts5(
+  kind UNINDEXED, ref_id UNINDEXED, text, tokenize = 'trigram'
+);
+```
+
+**Search pipeline** (`search.query(q)`, target < 30 ms for 20k tracks):
+1. Normalise `q` (NFKD, strip diacritics, lowercase).
+2. Query FTS5 `search_fts` with prefix terms, ranked by `bm25` with column weights: title > artist > album > lyrics.
+3. If fewer than 10 hits, query `search_tri` (catches substrings and many typos).
+4. Re-rank the merged candidates in memory with **uFuzzy** over normalised names (forgives transpositions
+   and dropped letters), plus a popularity boost from `track_stats`.
+5. Return results grouped as top result, tracks, artists, albums, playlists and lyrics matches.
+
+Lyrics enter the index only when they are cached.
+
+---
+
+## 4. IPC API (typed contract)
+
+One contract file, `src/shared/ipc/contract.ts`, defines every channel's request/response types. The preload
+builds `window.resonance` from it, and main registers handlers with zod validation. Events (main → renderer)
+use `on*` subscriptions that return an unsubscribe function.
+
+```ts
+interface ResonanceApi {
+  library: {
+    getSnapshot(cursor?: number): Promise<{ tracks: TrackRow[]; next?: number }>; // chunked, 5k rows
+    getAlbums(): Promise<AlbumRow[]>;  getArtists(): Promise<ArtistRow[]>;  getGenres(): Promise<GenreRow[]>;
+    getAlbum(id: number): Promise<AlbumDetail>;  getArtist(id: number): Promise<ArtistDetail>;
+    getFolderTree(): Promise<FolderNode[]>;
+    folders: { list(): Promise<Folder[]>; add(): Promise<Folder | null> /* native dialog */; remove(id: number): Promise<void> };
+    rescan(opts?: { full?: boolean }): Promise<void>;
+    onScanProgress(cb: (p: ScanProgress) => void): Unsubscribe;
+    onChanged(cb: (d: LibraryDelta) => void): Unsubscribe;          // {added, updated, removed}
+  };
+  player: {
+    loadState(): Promise<PersistedPlayerState | null>;
+    saveState(s: PersistedPlayerState): void;                       // fire-and-forget, debounced by caller
+    broadcast(s: PlayerSnapshot): void;                             // → mini-player, tray, thumbar
+    onCommand(cb: (c: PlayerCommand) => void): Unsubscribe;          // from tray / thumbar / mini / global keys
+  };
+  history: {
+    log(e: PlayEventInput): Promise<void>;
+    recent(limit: number): Promise<RecentItem[]>;
+    clear(): Promise<void>;
+  };
+  stats: {
+    top(kind: 'track'|'artist'|'album'|'genre', range: StatsRange, limit: number): Promise<TopItem[]>;
+    overview(range: StatsRange): Promise<StatsOverview>;            // minutes, plays, streaks, heatmap, most skipped, forgotten favorites
+    wrapped(period: { year: number; month?: number }): Promise<WrappedData>;
+    exportImage(rect: Rect, suggestedName: string): Promise<string | null>; // capturePage → save dialog
+  };
+  feedback: {
+    setLiked(trackId: number, liked: boolean): Promise<void>;
+    hide(trackId: number): Promise<void>;
+    notInterested(target: { trackId?: number; artistId?: number }): Promise<void>;
+  };
+  recs: {
+    home(): Promise<HomeSections>;                                  // mixes + shelves, each with explanation
+    radio(seed: RadioSeed, opts: { count: number; exclude: number[] }): Promise<RecItem[]>;
+    smartShuffle(ctx: { trackIds: number[]; exclude: number[]; count: number }): Promise<RecItem[]>;
+    similar(trackId: number, limit: number): Promise<RecItem[]>;
+  };
+  lyrics: {
+    get(trackId: number): Promise<LyricsResult>;                     // parsed lines + source + offset
+    setOffset(trackId: number, ms: number): Promise<void>;
+    saveAsLrc(trackId: number): Promise<void>;                       // only if setting enabled
+    refetch(trackId: number): Promise<LyricsResult>;
+  };
+  playlists: {
+    list(): Promise<PlaylistRow[]>;  get(id: number): Promise<PlaylistDetail>;
+    create(name: string, trackIds?: number[]): Promise<number>;
+    createSmart(name: string, rules: SmartRules): Promise<number>;
+    update(id: number, patch: { name?: string; description?: string; rules?: SmartRules }): Promise<void>;
+    remove(id: number): Promise<void>;
+    addTracks(id: number, trackIds: number[], at?: number): Promise<void>;
+    removeEntries(id: number, entryIds: number[]): Promise<void>;
+    move(id: number, entryId: number, toIndex: number): Promise<void>;
+    setCover(id: number): Promise<void> /* file dialog */;  clearCover(id: number): Promise<void>;
+    importM3U(): Promise<{ id: number; matched: number; missing: string[] } | null>;
+    exportM3U(id: number): Promise<string | null>;
+  };
+  search: { query(q: string, opts?: { limit?: number }): Promise<SearchResults> };
+  settings: {
+    get(): Promise<Settings>;  set(patch: DeepPartial<Settings>): Promise<Settings>;
+    onChanged(cb: (s: Settings) => void): Unsubscribe;
+  };
+  features: { status(): Promise<FeatureProgress>; onProgress(cb: (p: FeatureProgress) => void): Unsubscribe };
+  app: {
+    toggleMiniPlayer(): void;  setAlwaysOnTop(on: boolean): void;  windowControl(a: 'min'|'max'|'close'): void;
+    cache: { size(): Promise<CacheSize>; clear(what: ('covers'|'http'|'lyrics'|'features')[]): Promise<void> };
+    power: { onBatteryChanged(cb: (onBattery: boolean) => void): Unsubscribe };
+    version(): Promise<string>;
+  };
+}
+```
+
+Analysis window channels (`analysis:nextJob`, `analysis:result`) are internal and are not exposed to the
+main UI's preload.
+
+---
+
+## 5. Core modules (pure TypeScript, unit-tested, shared by all processes)
+
+### 5.1 Queue (`shared/core/queue.ts`)
+```ts
+interface QueueState {
+  context: { type: ContextType; id: string; name: string; trackIds: number[] } | null; // original order
+  order: number[];          // permutation of context indices (identity when shuffle is off)
+  cursor: number;           // position in `order` of the current context track
+  priority: QueueItem[];    // "Play next" items go to the head, "Add to queue" items go to the end
+  current: QueueItem | null;// {uid, trackId, origin: 'context'|'priority'|'smart'|'autoplay'}
+  history: QueueItem[];     // played, newest last, capped at 500
+  smartInserts: Record<number, QueueItem>; // keyed by `order` position, re-generated per pass
+  shuffle: boolean; smartShuffle: boolean; repeat: 'off'|'all'|'one';
+  shuffleSeed: number;      // shuffles are reproducible from (seed, context)
+}
+```
+All operations are pure `(state, action) → state`: `playContext`, `next(auto|user)`, `prev(positionMs)`,
+`jumpTo`, `playNext`, `addToQueue`, `move`, `remove`, `clear`, `setShuffle`, `setRepeat`, `appendAutoplay`.
+
+- **next**:
+  1. Repeat-one plus an automatic advance → replay the current track (a user "next" still advances).
+  2. Otherwise, if `priority` is non-empty, pop its head.
+  3. Otherwise play the smart insert for this position, if any.
+  4. Otherwise move `cursor + 1`.
+  5. At the end of the context: repeat-all wraps (a fresh shuffle pass, whose first track is never the
+     last track or its artist); otherwise autoplay asks `recs.radio`, or playback stops.
+- **prev**: if the position is > 3 s, restart the track; otherwise step back through `history`.
+- **setShuffle(true)**: keep the current track; the new `order` is `[current, ...artistSpread(rest)]`.
+  **setShuffle(false)**: `order` becomes the identity, and `cursor` moves to the current track's original
+  index. Both orders are derivable, and the original is always kept.
+- "No repeats until the whole context has played" follows from `order` being a permutation, with one pass
+  per cycle.
+
+### 5.2 Shuffle (`shared/core/shuffle.ts`)
+`artistSpread(items, rng, { artistKey, albumKey, jitter = 0.2 })`:
+1. Group by primary artist.
+2. Inside each group, spread by album (the same algorithm, recursively), so an artist's songs from one
+   album are not adjacent.
+3. For a group of `n`, `spacing = 1/n` and `offset = rng() * spacing`. Item `i` goes to
+   `pos = offset + i * spacing + (rng()*2 - 1) * jitter * spacing`, clamped to [0, 1).
+4. Merge all groups by sorting on `pos` (ties broken by `rng`).
+5. **Repair pass**: for each adjacent same-artist pair, swap the second item with the nearest later item
+   whose artist differs from both of its new neighbours (bounded to O(n·k)).
+6. **Freshness pick**: produce 4 candidates and keep the one with the fewest "recently played" tracks in
+   its first 10 slots.
+
+Seeded PRNG: `mulberry32`.
+
+### 5.3 Play classifier (`shared/core/playClassifier.ts`)
+`classify({ msListened, durationMs, endReason }) → { counted, outcome, earlySkip, pct }`, with
+`threshold = min(30_000, 0.5 × duration)`. `msListened` accumulates real playing time (seeking does not
+add listened time).
+
+### 5.4 LRC parser (`shared/core/lrc.ts`)
+`parseLrc(text) → { meta, offsetMs, lines: { timeMs, text, words?: { timeMs, text }[] }[] }`. It handles:
+- multiple timestamps per line;
+- the `mm:ss`, `mm:ss.xx`, `mm:ss.xxx` and `mm:ss:xx` timestamp forms;
+- `[offset:±n]`;
+- `<mm:ss.xx>` word tags;
+- BOM and CRLF line endings;
+- blank (instrumental) lines;
+- lines in unsorted order;
+- plain text with no timestamps (→ unsynced).
+
+`findActiveLine(lines, t)` uses binary search.
+
+### 5.5 Filename fallback (`shared/core/filenameParser.ts`)
+- Patterns: `Artist - Title`, `01 - Artist - Title`, `01. Title`, `Artist - Album - 01 - Title`, and
+  `Artist – Title` (en dash).
+- Strips `[Official Video]`, `(Lyrics)` and similar suffixes.
+- Folder fallback for album/artist (`…/Artist/Album/01 Title.mp3`).
+
+### 5.6 Artist splitting (`shared/core/artists.ts`)
+- Uses music-metadata's multi-value `artists` when present.
+- Otherwise splits on `;`, ` / `, `feat.`, `ft.`, `featuring` and `(with …)`.
+- **Never splits** on `&`, `,` or ` x `, which would break band names such as "Simon & Garfunkel".
+- Featured artists come from the artist field or the `(feat. X)` part of the title.
+
+### 5.7 Recommender (`shared/core/recommender/*`, executed in the recommender worker)
+- **affinity.ts**: per track,
+  `A = Σ_events w(e) · 2^(−Δt / 21 days) + 3·liked − (hidden ? ∞ : 0)`.
+  - Event weights: `w = 0.5 + 0.5 × pct` for a counted play, `−0.4` for a skip, `−1.0` for an early skip.
+  - The total is multiplied by `(0.6 + 0.8 × completion rate)`.
+  - Artist and genre affinity are the √-damped sums of their tracks' affinities.
+- **cooccurrence.ts**: counts pairs within the same session at distance ≤ 3, weighted 1/d. Score is
+  **NPMI**, clipped to [0, 1], with a minimum co-count of 2 and context-distribution smoothing α = 0.75.
+- **similarity.ts**:
+  `S = Σ wᵢ·sᵢ / Σ wᵢ` over **available** components.
+  - Weights: meta 0.30, co 0.35, audio 0.25, online 0.10.
+  - meta = same artist 0.6 / same album artist 0.4 / genre Jaccard / `exp(−|Δyear| / 5)`.
+  - audio = cosine over z-scored features. BPM is octave-folded; key is placed on the circle of fifths
+    as sin/cos.
+  - The top 50 neighbours per track are cached in `track_neighbors`, together with the parts behind
+    each score.
+- **kmeans.ts**: k-means++ with a seeded RNG; k ∈ [2, 6] is chosen by silhouette.
+- **mixes.ts**:
+  - **Daily Mixes**: cluster the top 300 tracks by affinity. Each mix is ~50 tracks: 60% favourites from
+    the cluster, 40% neighbours with ≤ 2 plays, 15% of all picks novel. No duplicates; artist cooldown
+    of 3. Seeded by date, so mixes stay stable for the day.
+  - **On Repeat**: most played in the last 30 days.
+  - **Repeat Rewind**: once loved, no plays in 60+ days.
+  - **Discover in your library**: never or rarely played tracks, ranked by similarity to the top 50
+    favourites and diversified with MMR λ = 0.7.
+  - **Time capsule**: a decade the user loves, rotating daily.
+  - **Recently added**.
+  - **Cold start** (< 20 counted plays): metadata + audio clusters only, flagged `cold_start = 1` in the UI.
+- **radio.ts**: from a seed, repeatedly take the neighbours of the last 2 tracks and sample with weights
+  `score² × freshness × artistCooldown`, with ε = 0.15 exploration. The caller passes the exclude list,
+  so a mix never repeats a track.
+
+---
+
+## 6. Audio engine (renderer, `renderer/src/audio/`)
+
+```
+<audio A> → MediaElementSource → fadeA(Gain) → rgA(Gain) ┐
+                                                           ├→ preamp(Gain) → EQ: 10×Biquad (31 Hz lowshelf … 16 kHz highshelf, peaking between)
+<audio B> → MediaElementSource → fadeB(Gain) → rgB(Gain) ┘    → volume(Gain) → limiter(DynamicsCompressor) → analyser → destination
+```
+- `engine.ts` is a state machine that tracks the **active** and **standby** decks. It:
+  - pre-loads the next track ~20 s before the end;
+  - runs a 25 ms scheduler to start the standby deck early;
+  - swaps the decks;
+  - emits `timeupdate`, `trackStarted` and `trackEnded(reason, msListened)` events to the Zustand
+    player store.
+- Crossfade uses equal-power `setValueCurveAtTime`; gapless uses a 10 ms micro-fade.
+- Volume uses a perceptual (cubic) curve. Mute ramps over 30 ms, so there are no clicks.
+- `mediaSession.ts` handles:
+  - metadata, with artwork as a data URL of the 512 px cover;
+  - `setPositionState`;
+  - action handlers for play, pause, previoustrack, nexttrack, seekto, seekbackward/forward and stop.
+- `visualizer.ts` reads the AnalyserNode (`fftSize` 2048, log-binned bars) in rAF. It is disabled when on
+  battery, when reduced motion is preferred, or when the visualizer setting is off.
+- Error handling: a decode/network error on a deck marks the track `unplayable` for the session and skips
+  to the next track.
+
+---
+
+## 7. Renderer UI
+
+- **Layout**: CSS grid. Collapsible sidebar (64/280 px), main scroll area, toggleable right panel
+  (Queue / Lyrics / Info, 360 px), and a 88 px player bar.
+- **Routing**: React Router (hash history), wrapped in `AnimatePresence` for page transitions.
+- **State** (Zustand stores):
+  - `player` (engine state, current, time);
+  - `queue` (the shared core reducer);
+  - `library` (normalised maps: tracks/albums/artists, plus derived sort indexes);
+  - `ui` (panels, theme, dialogs);
+  - `settings`.
+  Selectors keep re-renders narrow; `currentTime` lives in its own store slice, updated at 4 Hz for the
+  UI (lyrics read it at rAF rate straight from the engine).
+- **Lists**: TanStack Virtual for every track list (row height 56 px, overscan 10). `@dnd-kit` handles
+  queue and playlist reordering and dragging tracks onto sidebar playlists.
+- **Components**: Radix UI primitives (Dialog, ContextMenu, DropdownMenu, Slider, Tooltip, Switch, Tabs)
+  styled with Tailwind; lucide icons plus custom sparkle and EQ-bars SVGs.
+- **Theme**:
+  - CSS variables for tokens; dark default, light alternative.
+  - Dynamic colour uses CSS `@property`-registered colour variables (`--hero`, `--hero-2`, `--accent`),
+    so gradients **transition smoothly** when the cover changes.
+  - Each palette colour is adjusted to keep **WCAG AA** contrast against text.
+- **Typography**: Inter Variable (bundled via `@fontsource-variable/inter`, so it works offline), with
+  the display optical size used for big numbers.
+- **Pages**: Onboarding, Home, Search (Ctrl+K palette and full page), Library (Tracks / Albums / Artists /
+  Genres / Folders), Album, Artist, Playlist, Liked Songs, Stats, Wrapped (full-screen story),
+  Now Playing (full-screen), Settings.
+- **i18n**: `src/shared/i18n/en.ts` holds every string, with typed keys. `t(key, vars)` handles
+  interpolation and plurals via `Intl.PluralRules`, which already supports Romanian's one/few/other forms.
+
+---
+
+## 8. Windows integration (main)
+
+- `app.requestSingleInstanceLock()`: a second launch focuses the existing window (and later opens files
+  passed in argv).
+- `app.setAppUserModelId('app.resonance.player')`, so the Windows media flyout shows "Resonance".
+- Taskbar: `setThumbarButtons([prev, play/pause, next])` (re-applied when the play state changes), plus
+  `setProgressBar` during scans.
+- Tray: play/pause, next, prev, show and quit in a context menu; left click toggles the window. Closing to
+  the tray is a setting.
+- Media keys: through SMTC/mediaSession by default; the `globalShortcut` fallback is an opt-in setting.
+- `powerMonitor`: battery state goes to the renderer (visualizer and analysis throttling).
+- Mini-player:
+  - a frameless, `alwaysOnTop` window with `backgroundMaterial: 'acrylic'`, 360×132 (expands to 360×360
+    with cover);
+  - the main window hides while it shows;
+  - state arrives via the `player.broadcast` relay, and commands go back via `player.onCommand`.
+
+---
+
+## 9. Module layout
+
+```
+resonance/
+├─ docs/                     RESEARCH.md · ARCHITECTURE.md · DECISIONS.md
+├─ resources/                icon.ico · icon.png · tray/ · thumbar/ (16 px + @2x PNGs)
+├─ electron.vite.config.ts   electron-builder.yml   package.json   tsconfig.*.json
+├─ tailwind.config.ts        postcss.config.js      vitest.config.ts
+└─ src/
+   ├─ shared/                        # pure TS, no Electron/DOM imports
+   │  ├─ ipc/contract.ts  types.ts  channels.ts
+   │  ├─ core/  queue.ts  shuffle.ts  rng.ts  playClassifier.ts  lrc.ts  filenameParser.ts
+   │  │         artists.ts  normalize.ts  smartRules.ts  m3u.ts  fractionalIndex.ts
+   │  │         recommender/ affinity.ts  cooccurrence.ts  similarity.ts  kmeans.ts  mixes.ts  radio.ts
+   │  └─ i18n/  en.ts  index.ts
+   ├─ main/
+   │  ├─ index.ts  windows.ts  tray.ts  thumbar.ts  mediaKeys.ts  power.ts  menu.ts
+   │  ├─ protocol/  media.ts (Range)  cover.ts
+   │  ├─ db/  connection.ts  migrate.ts  migrations/001_init.sql …  repos/*.ts
+   │  ├─ ipc/  router.ts  handlers/{library,player,history,stats,feedback,recs,lyrics,playlists,search,settings,app}.ts
+   │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  lyrics.ts
+   │  │             settings.ts  covers.ts  features.ts  wrappedExport.ts
+   │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts
+   │  └─ workers/  scanner.worker.ts  recommender.worker.ts
+   ├─ preload/  index.ts  analysis.ts
+   └─ renderer/
+      ├─ index.html  mini.html  analysis.html
+      └─ src/
+         ├─ main.tsx  App.tsx  routes.tsx
+         ├─ audio/  engine.ts  graph.ts  deck.ts  crossfade.ts  replaygain.ts  eq.ts  visualizer.ts  mediaSession.ts
+         ├─ stores/  player.ts  queue.ts  library.ts  ui.ts  settings.ts
+         ├─ pages/   home/ search/ library/ album/ artist/ playlist/ liked/ stats/ wrapped/ nowplaying/ settings/ onboarding/
+         ├─ components/  layout/ (Sidebar, PlayerBar, RightPanel)  tracks/ (VirtualTrackList, TrackRow, EqBars)
+         │               cards/  lyrics/  queue/  charts/  common/ (Skeleton, ContextMenu, Kbd, Toast …)
+         ├─ theme/  tokens.css  dynamicColor.ts  contrast.ts
+         ├─ hooks/  useShortcuts.ts  useDynamicColor.ts  useBattery.ts
+         ├─ mini/   MiniApp.tsx
+         └─ analysis/  analysisMain.ts  essentia.worker.ts  meyda.worker.ts
+tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
+```
+
+---
+
+## 10. Testing and quality
+
+- **Vitest** (Node environment) for everything in `shared/core`:
+  - shuffle: permutation and no repeats over 10k runs; adjacency rate vs. Fisher–Yates over 1,000 runs
+    on skewed libraries; on/off round trip; current track kept);
+  - queue: two-layer ordering, prev 3 s rule, repeat modes, history, smart inserts, autoplay hand-off;
+  - the play classifier;
+  - affinity (decay half-life, skip penalties);
+  - similarity (component renormalisation, symmetry, NPMI bounds);
+  - the LRC parser;
+  - the filename parser;
+  - the artist splitter;
+  - smart-playlist rules;
+  - M3U round trip.
+- Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
+  Electron build).
+- A synthetic library generator (20k fake tracks) drives perf checks for list scrolling, search latency
+  and scan diffing.
+- ESLint + Prettier, and `tsc --noEmit` per process project.
+
+---
+
+## 11. Packaging
+
+- electron-builder, **NSIS** target, x64. `resources/icon.ico` (256 px). Per-user install, with optional
+  directory choice.
+- `asarUnpack`: `**/node_modules/better-sqlite3/**` and `**/node_modules/sharp/**` (plus `@img/*`
+  binaries).
+- `postinstall: electron-builder install-app-deps` rebuilds native modules for the Electron ABI.
+- User data in `%APPDATA%/Resonance`: `resonance.db`, `covers/`, `logs/`.
+
+---
+
+## 12. Milestone mapping
+
+| M | Delivers (modules) |
+|---|---|
+| M1 | scaffold, DB + migrations, scanner worker, watcher, covers/palette, protocol, library pages, basic engine |
+| M2 | player bar, queue + shuffle core (+tests), repeat, right-panel queue, media keys/SMTC, thumbar, tray, state persistence |
+| M3 | dynamic colour, Now Playing full-screen, visualizer, animations, skeletons, search (FTS5 + trigram + fuzzy), shortcuts sheet |
+| M4 | play classifier (+tests), history/sessions, stats page, Wrapped + export |
+| M5 | LRC parser (+tests), lyrics service (sidecar/embedded/LRCLIB), lyrics view, offset adjuster |
+| M6 | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
+| M7 | playlists + smart playlists + M3U, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |

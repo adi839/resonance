@@ -1,0 +1,87 @@
+export type ThemeMode = 'dark' | 'light' | 'system'
+export type NormalizationMode = 'off' | 'auto' | 'track' | 'album'
+export type RightPanel = 'queue' | 'lyrics' | 'info' | null
+
+export interface Settings {
+  onboarded: boolean
+  theme: ThemeMode
+  playback: {
+    volume: number
+    muted: boolean
+    crossfadeSec: number
+    gapless: boolean
+    normalization: NormalizationMode
+    preampDb: number
+    eqEnabled: boolean
+    eqPreset: string
+    eqBands: number[]
+  }
+  autoplay: boolean
+  smartShuffle: boolean
+  online: {
+    enabled: boolean
+    lyrics: boolean
+    coverArt: boolean
+    lastfmApiKey: string
+    contactUrl: string
+  }
+  history: { paused: boolean }
+  lyrics: { saveLrcFiles: boolean }
+  ui: {
+    sidebarCollapsed: boolean
+    rightPanel: RightPanel
+    visualizer: boolean
+    closeToTray: boolean
+    globalMediaKeys: boolean
+  }
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  onboarded: false,
+  theme: 'dark',
+  playback: {
+    volume: 0.8,
+    muted: false,
+    crossfadeSec: 0,
+    gapless: true,
+    normalization: 'auto',
+    preampDb: 0,
+    eqEnabled: false,
+    eqPreset: 'flat',
+    eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  },
+  autoplay: true,
+  smartShuffle: false,
+  online: { enabled: true, lyrics: true, coverArt: true, lastfmApiKey: '', contactUrl: '' },
+  history: { paused: false },
+  lyrics: { saveLrcFiles: false },
+  ui: {
+    sidebarCollapsed: false,
+    rightPanel: null,
+    visualizer: true,
+    closeToTray: false,
+    globalMediaKeys: false
+  }
+}
+
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends (infer U)[] ? U[] : T[K] extends object ? DeepPartial<T[K]> : T[K]
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** Merge `patch` into `base`, recursing into plain objects; arrays and primitives replace. Unknown keys are dropped. */
+export function mergeSettings<T>(base: T, patch: unknown): T {
+  if (!isPlainObject(base) || !isPlainObject(patch)) return base
+  const out: Record<string, unknown> = { ...base }
+  for (const key of Object.keys(base)) {
+    if (!(key in patch)) continue
+    const b = (base as Record<string, unknown>)[key]
+    const p = patch[key]
+    if (isPlainObject(b)) out[key] = mergeSettings(b, p)
+    else if (p !== undefined && typeof p === typeof b) out[key] = p
+  }
+  return out as T
+}
