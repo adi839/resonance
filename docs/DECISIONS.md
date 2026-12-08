@@ -113,3 +113,15 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 | D69 | Window caption buttons, window background and `nativeTheme` follow the app theme | Caption buttons stay visible in light mode. |
 | D70 | Test hooks: `RESONANCE_USER_DATA` (isolated profile), `RESONANCE_TEST_FOLDERS` (pre-seeded folders, skips onboarding), `RESONANCE_TEST_INACTIVE` (shows the window without stealing focus) | Lets `npm run smoke` and `scripts/scale.mjs` drive the real app without touching the user's profile or keyboard focus. |
 | D71 | Renderer bundle is **minified** (electron-vite leaves it unminified by default) | 1.55 MB → 0.61 MB; faster startup parse. |
+
+## Playlist import (added 2026-12-08, scope addition approved by the user; built in M7)
+| # | Decision | Why |
+|---|---|---|
+| D72 | Import playlists from Spotify and YouTube Music as **song lists only**, matched against local files. **Resonance never downloads audio** and never integrates download tools (yt-dlp, spotDL and similar) | Downloading from these services infringes copyright and breaks their terms. The user asked for automatic downloads; this is the agreed alternative. |
+| D73 | **File import is the main path** and works offline: Spotify account-data export (JSON), CSV with header detection (e.g. Exportify), M3U/M3U8, plain `Artist - Title` text | Needs no account, no API key, no network. |
+| D74 | Spotify account connection is **optional**: user's own Client ID, OAuth PKCE in the system browser, loopback redirect `127.0.0.1`, read-only scopes `playlist-read-private playlist-read-collaborative`, `GET /playlists/{id}/items` | Spotify's Feb 2026 Development Mode rules: the Client ID owner needs Premium, max 5 users, only playlists you own or collaborate on are readable. Too restrictive to be the default; **re-check the API before building**. |
+| D75 | YouTube Music links via **YouTube Data API v3** with the user's own API key (`playlistItems.list`, public/unlisted playlists); video titles cleaned with the filename parser, `Artist - Topic` channels give the artist | YouTube Music has no public API of its own; its playlists are YouTube playlists. |
+| D76 | Matching: ISRC first, then title/artist/duration score. ≥ 0.85 auto-match, 0.60–0.85 review, below that missing. Version words (live, acoustic, remix, instrumental, demo, edit, extended) must agree | A wrong silent match is worse than a "please confirm". |
+| D77 | Missing songs **stay in the playlist** as placeholders and fill in automatically when a matching file is scanned; "Find in store" opens search pages (Bandcamp, Qobuz, 7digital, Apple Music, Amazon Music) in the browser | You can buy what's missing; the playlist completes itself as files arrive. No scraping, no affiliate links. |
+| D78 | Store **ISRC** from tags (M7 migration) | Exact matching when the source provides ISRCs (the Spotify API and many CSV exports do). |
+| D79 | Spotify refresh token and YouTube API key stored with Electron **`safeStorage`** (DPAPI) | Credentials never sit in plain JSON in the profile. |

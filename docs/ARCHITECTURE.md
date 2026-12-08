@@ -212,6 +212,26 @@ CREATE TABLE playlist_tracks (
 );
 CREATE INDEX playlist_tracks_order ON playlist_tracks(playlist_id, rank);
 
+-- Playlist import (added by an M7 migration; metadata only — no audio is ever downloaded)
+CREATE TABLE playlist_sources (
+  playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+  service TEXT NOT NULL CHECK (service IN ('spotify','youtube','file')),
+  external_id TEXT,                                     -- Spotify playlist id / YouTube playlist id
+  source_label TEXT,                                    -- "Spotify", "YouTube Music", file name
+  imported_at INTEGER NOT NULL, refreshed_at INTEGER
+);
+CREATE TABLE playlist_import_items (
+  id INTEGER PRIMARY KEY,
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,                            -- order in the source playlist
+  title TEXT NOT NULL, artist TEXT, album TEXT, duration_ms INTEGER, isrc TEXT, external_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('matched','review','missing','ignored')),
+  track_id INTEGER REFERENCES tracks(id),               -- set when matched / accepted
+  confidence REAL
+);
+CREATE INDEX playlist_import_open ON playlist_import_items(playlist_id, status) WHERE status IN ('review','missing');
+-- same migration: tracks.isrc TEXT (read from tags) + index, for exact matches when the source has ISRCs
+
 -- ───────── Lyrics ─────────
 CREATE TABLE lyrics (
   track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -358,6 +378,14 @@ interface ResonanceApi {
     move(id: number, entryId: number, toIndex: number): Promise<void>;
     setCover(id: number): Promise<void> /* file dialog */;  clearCover(id: number): Promise<void>;
     importM3U(): Promise<{ id: number; matched: number; missing: string[] } | null>;
+    // playlist import (§5.8): reads song lists only, never audio
+    importFromFile(): Promise<ImportSummary[] | null> /* file dialog: Spotify data export JSON, CSV, M3U, TXT */;
+    importFromLink(url: string): Promise<ImportSummary>;            // public/unlisted YouTube (Music) or Spotify link
+    spotify: { connect(): Promise<void>; disconnect(): Promise<void>; status(): Promise<{ connected: boolean }>;
+               listPlaylists(): Promise<ExternalPlaylist[]>; import(ids: string[]): Promise<ImportSummary[]> };
+    importReview(id: number): Promise<ImportItem[]>;                 // review + missing items with candidates
+    resolveImportItem(itemId: number, trackId: number | null): Promise<void>;   // null = ignore
+    refreshImport(id: number): Promise<ImportSummary>;               // re-read the source, keep manual choices
     exportM3U(id: number): Promise<string | null>;
   };
   search: { query(q: string, opts?: { limit?: number }): Promise<SearchResults> };
@@ -490,6 +518,41 @@ add listened time).
   `score² × freshness × artistCooldown`, with ε = 0.15 exploration. The caller passes the exclude list,
   so a mix never repeats a track.
 
+### 5.8 Playlist import matching (`shared/core/playlistMatch.ts`, `shared/core/importParsers.ts`)
+Turns an external song list into a local playlist. **Only titles, artists, albums, durations and ISRCs are
+read; Resonance never downloads audio and never calls download tools.**
+- **Sources** (parsers return `{ title, artist?, album?, durationMs?, isrc?, externalId? }[]` per playlist):
+  - Spotify **account-data export** (JSON files from Spotify's privacy "Download your data"; playlist
+    name + song/artist/album per item; key names taken from the export's "Read Me First" file, parser
+    tolerant to variants) — works fully offline.
+  - **CSV** with a header row (e.g. Exportify-style `Track Name, Artist Name(s), Album Name, Duration (ms), ISRC`);
+    columns detected by header name.
+  - **M3U/M3U8** `#EXTINF` lines and **plain text** `Artist - Title` lines.
+  - **Spotify account** (optional, online): Web API with the user's own Client ID, OAuth PKCE in the system
+    browser, loopback redirect `http://127.0.0.1:<port>/callback`, read-only scopes
+    `playlist-read-private playlist-read-collaborative`, `GET /playlists/{id}/items` (paged). Spotify's
+    Development Mode rules (Feb 2026) apply: the Client ID owner needs Premium, at most 5 users, and only
+    playlists the user owns or collaborates on are readable. Re-check the API before building (M7).
+  - **YouTube Music / YouTube links** (optional, online): YouTube Data API v3 with the user's own API key,
+    `playlistItems.list` (50 items per call), public/unlisted playlists. Video titles are cleaned with the
+    filename parser (§5.5); an `Artist - Topic` channel name gives the artist.
+- **Normalisation**: §normalize + strip junk (`(Official Video)`, `[Lyrics]`, `- Remastered 2011`,
+  `(feat. X)` → moved to credits). **Version words must agree** (live, acoustic, remix, instrumental,
+  demo, edit, extended): a studio track never silently stands in for a live one.
+- **Score** (0–1): ISRC equal → 1. Otherwise title similarity (trigram Dice on normalised titles)
+  × artist agreement (any credited artist matches) + duration term (±3 s bonus, > 15 s penalty)
+  + small album bonus. Candidates come from the M3 search index, so matching 1,000 items takes well
+  under a second.
+- **Thresholds**: ≥ 0.85 matched automatically · 0.60–0.85 → **review** (best 3 candidates shown) ·
+  < 0.60 → **missing**. Manual choices are kept across refreshes.
+- **Missing items stay in the playlist** as greyed placeholders at their position. After every scan the
+  matcher re-runs over open items of all imported playlists, so a song appears as soon as its file is
+  added to a watched folder.
+- **Find in store**: the missing list offers search links (Bandcamp, Qobuz, 7digital, Apple Music,
+  Amazon Music) opened in the browser, plus "Copy list". No scraping, no affiliate links.
+- Network calls go through NetClient (online switch, timeouts, rate limits, cache). The Spotify refresh
+  token and YouTube API key are stored with Electron `safeStorage` (DPAPI on Windows), never in plain JSON.
+
 ---
 
 ## 6. Audio engine (renderer, `renderer/src/audio/`)
@@ -545,6 +608,11 @@ add listened time).
 - **Pages**: Onboarding, Home, Search (Ctrl+K palette and full page), Library (Tracks / Albums / Artists /
   Genres / Folders), Album, Artist, Playlist, Liked Songs, Stats, Wrapped (full-screen story),
   Now Playing (full-screen), Settings.
+- **Playlist import** (M7): an "Import playlists" dialog with three tabs — *From a file* (drop a Spotify
+  data export, CSV, M3U or text), *From a link* (YouTube Music / Spotify), *Spotify account* (connect,
+  pick playlists). A summary follows ("42 matched · 5 to review · 3 missing"), then a review screen
+  (accept / pick another / ignore). Imported playlists show their source and "42 of 50 available";
+  missing songs appear greyed at their position with a "Find in store" menu.
 - **i18n**: `src/shared/i18n/en.ts` holds every string, with typed keys. `t(key, vars)` handles
   interpolation and plurals via `Intl.PluralRules`, which already supports Romanian's one/few/other forms.
 
@@ -589,9 +657,9 @@ resonance/
    │  ├─ protocol/  media.ts (Range)  cover.ts
    │  ├─ db/  connection.ts  migrate.ts  migrations/001_init.sql …  repos/*.ts
    │  ├─ ipc/  router.ts  handlers/{library,player,history,stats,feedback,recs,lyrics,playlists,search,settings,app}.ts
-   │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  lyrics.ts
+   │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  playlistImport.ts  lyrics.ts
    │  │             settings.ts  covers.ts  features.ts  wrappedExport.ts
-   │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts
+   │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts  spotify.ts  youtube.ts
    │  └─ workers/  scanner.worker.ts  recommender.worker.ts
    ├─ preload/  index.ts  analysis.ts
    └─ renderer/
@@ -625,7 +693,9 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
   - the filename parser;
   - the artist splitter;
   - smart-playlist rules;
-  - M3U round trip.
+  - M3U round trip;
+  - playlist import: parsers (Spotify export JSON, CSV header detection, M3U, text) and the matcher
+    (junk stripping, version words, ISRC, duration tolerance, thresholds) on a fixture of tricky pairs.
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build).
 - A synthetic library generator (20k fake tracks) drives perf checks for list scrolling, search latency
@@ -655,4 +725,4 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 | M4 | play classifier (+tests), history/sessions, stats page, Wrapped + export |
 | M5 | LRC parser (+tests), lyrics service (sidecar/embedded/LRCLIB), lyrics view, offset adjuster |
 | M6 | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
-| M7 | playlists + smart playlists + M3U, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |
+| M7 | playlists + smart playlists + M3U, **playlist import from Spotify / YouTube Music (song lists only, matched to local files; §5.8)**, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |
