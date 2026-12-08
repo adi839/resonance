@@ -51,7 +51,7 @@ export function ArtistPage() {
   const onPlay = (): void => {
     const s = usePlayer.getState()
     if (s.context?.type === 'artist' && s.context.id === String(artist.id) && s.currentId != null) s.toggle()
-    else s.playContext({ ...artistContext(artist), trackIds: songs.map((x) => x.id) }, 0)
+    else s.playContext({ ...artistContext(artist), trackIds: songs.map((x) => x.id) })
   }
 
   return (

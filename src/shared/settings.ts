@@ -73,6 +73,13 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Merge `patch` into `base`, recursing into plain objects; arrays and primitives replace. Unknown keys are dropped. */
+/** Settings whose values are a closed set (some nullable): a patch must name one of them. */
+const ENUMS: Record<string, readonly unknown[]> = {
+  theme: ['dark', 'light', 'system'],
+  rightPanel: ['queue', 'lyrics', 'info', null],
+  normalization: ['off', 'auto', 'track', 'album']
+}
+
 export function mergeSettings<T>(base: T, patch: unknown): T {
   if (!isPlainObject(base) || !isPlainObject(patch)) return base
   const out: Record<string, unknown> = { ...base }
@@ -81,7 +88,9 @@ export function mergeSettings<T>(base: T, patch: unknown): T {
     const b = (base as Record<string, unknown>)[key]
     const p = patch[key]
     if (isPlainObject(b)) out[key] = mergeSettings(b, p)
-    else if (p !== undefined && typeof p === typeof b) out[key] = p
+    else if (key in ENUMS) {
+      if (ENUMS[key].includes(p)) out[key] = p
+    } else if (p !== undefined && typeof p === typeof b) out[key] = p
   }
   return out as T
 }

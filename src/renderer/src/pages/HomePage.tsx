@@ -61,7 +61,7 @@ function QuickTile({ album }: { album: AlbumRow }) {
           whileTap={{ scale: 0.92 }}
           onClick={(e) => {
             e.stopPropagation()
-            usePlayer.getState().playContext(albumContext(album), 0)
+            usePlayer.getState().playContext(albumContext(album))
           }}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
         >
@@ -102,7 +102,7 @@ export function HomePage() {
         </EmptyState>
       ) : (
         <div className="relative flex flex-col gap-10">
-          <div className="grid grid-cols-2 gap-2 px-8 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 px-8 @[1000px]:grid-cols-4">
             {quick.map((a) => (
               <QuickTile key={a.id} album={a} />
             ))}

@@ -1,8 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import { z } from 'zod'
 import type { EventChannel, EventContract, InvokeArgs, InvokeChannel, InvokeResult } from '@shared/ipc/contract'
 import type { DeepPartial, Settings } from '@shared/settings'
+import type { PlayerSave, PlayerSnapshot } from '@shared/types'
 import type { LibraryRepo } from '../db/libraryRepo'
+import type { DesktopIntegration } from '../desktop'
+import type { PlayerStateService } from '../services/playerState'
+import { playerSaveSchema, playerSnapshotSchema } from './schemas'
 import type { FolderService } from '../services/folders'
 import type { ScannerController } from '../services/scannerController'
 import type { SettingsService } from '../services/settings'
@@ -38,12 +42,14 @@ export interface IpcDeps {
   settings: SettingsService
   scanner: ScannerController
   watcher: LibraryWatcher
+  playerState: PlayerStateService
+  desktop: DesktopIntegration
 }
 
 const none = z.tuple([])
 const int = z.number().int()
 
-export function registerIpc({ repo, folders, settings, scanner, watcher }: IpcDeps): void {
+export function registerIpc({ repo, folders, settings, scanner, watcher, playerState, desktop }: IpcDeps): void {
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -86,5 +92,13 @@ export function registerIpc({ repo, folders, settings, scanner, watcher }: IpcDe
     settings.set(patch as DeepPartial<Settings>)
   )
 
+  handle('player:loadState', none, () => playerState.load())
+  handle('player:saveState', z.tuple([playerSaveSchema]), (state) => playerState.save(state as PlayerSave))
+  handle('player:broadcast', z.tuple([playerSnapshotSchema]), (snap) => desktop.update(snap as PlayerSnapshot))
+
   handle('app:version', none, () => app.getVersion())
+  handle('app:showInFolder', z.tuple([int.min(0)]), (trackId) => {
+    const path = repo.trackPath(trackId)
+    if (path) shell.showItemInFolder(path)
+  })
 }

@@ -12,7 +12,7 @@ const HeroCtx = createContext<((h: Hero) => void) | null>(null)
  * The native scrollbar is hidden and replaced by an overlay thumb so page tints reach the edge
  * and no gutter is reserved.
  */
-export function ScrollArea({ children, className }: { children: ReactNode; className?: string }) {
+export function ScrollArea({ children, className, resetOnNavigate = true }: { children: ReactNode; className?: string; resetOnNavigate?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLDivElement>(null)
   const [scrolled, setScrolled] = useState(false)
@@ -20,8 +20,8 @@ export function ScrollArea({ children, className }: { children: ReactNode; class
   const location = useLocation()
 
   useEffect(() => {
-    ref.current?.scrollTo({ top: 0 })
-  }, [location.pathname])
+    if (resetOnNavigate) ref.current?.scrollTo({ top: 0 })
+  }, [location.pathname, resetOnNavigate])
 
   // Overlay thumb: positioned imperatively (no React renders while scrolling)
   useEffect(() => {

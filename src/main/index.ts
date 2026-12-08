@@ -10,6 +10,8 @@ import { FolderService } from './services/folders'
 import { ScannerController } from './services/scannerController'
 import { SettingsService } from './services/settings'
 import { LibraryWatcher } from './services/watcher'
+import { DesktopIntegration } from './desktop'
+import { PlayerStateService } from './services/playerState'
 import { applyWindowTheme, createMainWindow } from './windows'
 
 // Test/dev hook: isolate the profile (used by scripts/smoke.mjs). Must run before `ready`.
@@ -22,6 +24,23 @@ let mainWindow: BrowserWindow | null = null
 let db: DB | null = null
 let scanner: ScannerController | null = null
 let watcher: LibraryWatcher | null = null
+let playerState: PlayerStateService | null = null
+let desktop: DesktopIntegration | null = null
+
+/**
+ * Ask the renderer for its final player state and wait for it (or 800 ms) — once per quit.
+ * Runs from the window's close (the renderer is still alive there) and from before-quit (tray → Quit).
+ */
+let flushing: Promise<void> | null = null
+function flushPlayer(): Promise<void> {
+  if (flushing) return flushing
+  const win = mainWindow
+  if (!win || win.isDestroyed() || !playerState) return Promise.resolve()
+  const wait = playerState.waitForFinal(800)
+  win.webContents.send('player:flush', null)
+  flushing = wait
+  return wait
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -42,8 +61,18 @@ if (!app.requestSingleInstanceLock()) {
     scanner = new ScannerController(scannerWorkerPath, { dbPath: paths.db, coversDir: paths.covers })
     watcher = new LibraryWatcher(scanner)
 
+    playerState = new PlayerStateService(db)
+    desktop = new DesktopIntegration({
+      getWindow: () => mainWindow,
+      send: (cmd) => broadcast('player:command', cmd),
+      closeToTray: () => settings.get().ui.closeToTray
+    })
+
+    // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState }
+
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, settings, scanner, watcher })
+    registerIpc({ repo, folders, settings, scanner, watcher, playerState, desktop })
 
     scanner.on('progress', (p) => {
       broadcast('library:scanProgress', p)
@@ -53,6 +82,7 @@ if (!app.requestSingleInstanceLock()) {
     settings.on('changed', (s) => {
       broadcast('settings:changed', s)
       applyWindowTheme(mainWindow, s.theme)
+      desktop?.setGlobalMediaKeys(s.ui.globalMediaKeys)
     })
 
     // Test/dev hook: pre-seed folders (semicolon-separated) and skip onboarding.
@@ -63,7 +93,19 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     mainWindow = createMainWindow()
-    mainWindow.on('closed', () => (mainWindow = null))
+    const win = mainWindow
+    desktop.attach(win)
+    // save the player state before the renderer goes away (close-to-tray hides instead and never gets here)
+    win.on('close', (e) => {
+      if (desktop?.hidesOnClose() || flushing) return
+      e.preventDefault()
+      void flushPlayer().finally(() => {
+        if (!win.isDestroyed()) win.close()
+      })
+    })
+    win.on('closed', () => (mainWindow = null))
+    void desktop.init().catch((err) => console.warn('[desktop] init failed', err))
+    desktop.setGlobalMediaKeys(settings.get().ui.globalMediaKeys)
     applyWindowTheme(mainWindow, settings.get().theme)
     nativeTheme.on('updated', () => {
       if (settings.get().theme === 'system') applyWindowTheme(mainWindow, 'system')
@@ -84,8 +126,11 @@ app.on('before-quit', (e) => {
   if (shuttingDown) return
   shuttingDown = true
   e.preventDefault()
+  desktop?.setQuitting()
   void (async () => {
     try {
+      await flushPlayer()
+      desktop?.dispose()
       await watcher?.close()
       await scanner?.stop()
       db?.close()

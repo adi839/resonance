@@ -26,7 +26,7 @@ export function AlbumPage() {
   const onPlay = (): void => {
     const s = usePlayer.getState()
     if (s.context?.type === 'album' && s.context.id === String(album.id) && s.currentId != null) s.toggle()
-    else s.playContext(albumContext(album), 0)
+    else s.playContext(albumContext(album))
   }
 
   return (

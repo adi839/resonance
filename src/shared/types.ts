@@ -133,3 +133,31 @@ export type PlayerCommand =
   | { type: 'prev' }
   | { type: 'seek'; ms: number }
   | { type: 'volume'; value: number }
+  | { type: 'stop' }
+
+/** Saved between restarts (DECISIONS D34). `queue` is the full queue core state (shared/core/queue.ts). */
+export interface PersistedPlayerState {
+  queue: import('./core/queue').QueueState | null
+  trackId: number | null
+  positionMs: number
+  savedAt: number
+}
+
+/** Renderer → main save request. `queue` is only sent when it changed; position goes every 5 s. */
+export interface PlayerSave {
+  queue?: import('./core/queue').QueueState
+  trackId: number | null
+  positionMs: number
+  /** the last save before quitting */
+  final?: boolean
+}
+
+/** What the tray, taskbar buttons (and later the mini-player) show. */
+export interface PlayerSnapshot {
+  trackId: number | null
+  title: string | null
+  artist: string | null
+  isPlaying: boolean
+  canPrev: boolean
+  canNext: boolean
+}

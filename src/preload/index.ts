@@ -41,10 +41,15 @@ const api: ResonanceApi = {
     onChanged: (cb) => on('settings:changed', cb)
   },
   player: {
-    onCommand: (cb) => on('player:command', cb)
+    loadState: () => invoke('player:loadState'),
+    saveState: (state) => invoke('player:saveState', state),
+    broadcast: (snapshot) => invoke('player:broadcast', snapshot),
+    onCommand: (cb) => on('player:command', cb),
+    onFlush: (cb) => on('player:flush', () => cb())
   },
   app: {
     version: () => invoke('app:version'),
+    showInFolder: (trackId) => invoke('app:showInFolder', trackId),
     platform: process.platform
   }
 }

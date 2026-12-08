@@ -139,7 +139,7 @@ export function SearchPage() {
         </EmptyState>
       ) : (
         <div className="flex flex-col gap-8">
-          <div className="grid gap-6 px-8 xl:grid-cols-[minmax(320px,2fr)_3fr]">
+          <div className="grid gap-6 px-8 @[900px]:grid-cols-[minmax(320px,2fr)_3fr]">
             <section>
               <h2 className="mb-3 text-[22px] font-bold tracking-tight">{t('search.topResult')}</h2>
               <TopResult top={results.top} />
@@ -192,7 +192,7 @@ function TopResult({ top }: { top: Top }) {
     kind = t('kinds.artist')
     art = <Cover hash={a.coverHash} size={256} seed={a.name} kind="artist" rounded="full" className="h-24 w-24 shadow-card" />
     active = ctx?.type === 'artist' && ctx.id === String(a.id)
-    play = () => usePlayer.getState().playContext(artistContext(a), 0)
+    play = () => usePlayer.getState().playContext(artistContext(a))
   } else if (top.kind === 'album') {
     const a = top.item
     to = `/album/${a.id}`
@@ -200,7 +200,7 @@ function TopResult({ top }: { top: Top }) {
     kind = `${t('kinds.album')} • ${a.artist ?? t('library.unknownArtist')}`
     art = <Cover hash={a.coverHash} size={256} seed={a.title} className="h-24 w-24 shadow-card" />
     active = ctx?.type === 'album' && ctx.id === String(a.id)
-    play = () => usePlayer.getState().playContext(albumContext(a), 0)
+    play = () => usePlayer.getState().playContext(albumContext(a))
   } else {
     const tr = top.item
     to = tr.albumId != null ? `/album/${tr.albumId}` : '/library/songs'
@@ -208,7 +208,7 @@ function TopResult({ top }: { top: Top }) {
     kind = `${t('columns.title')} • ${tr.artist}`
     art = <Cover hash={tr.coverHash} size={256} seed={tr.album ?? tr.title} className="h-24 w-24 shadow-card" />
     active = currentId === tr.id
-    play = () => usePlayer.getState().playContext({ type: 'search', id: `top:${tr.id}`, name: tr.title, trackIds: [tr.id] }, 0)
+    play = () => usePlayer.getState().playContext({ type: 'search', id: `top:${tr.id}`, name: tr.title, trackIds: [tr.id] })
   }
 
   return (

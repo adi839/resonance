@@ -51,7 +51,7 @@ async function launch(env) {
     executablePath: electronPath,
     args: [root],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -242,11 +242,193 @@ await go(win, `#/album/${neon.id}`)
 await shot(win, '12-light-theme')
 await win.evaluate(() => window.resonance.settings.set({ theme: 'dark' }))
 
-const errors = report.console.filter((l) => l.startsWith('[error]') || l.startsWith('[pageerror]'))
-check('no renderer errors', errors.length === 0, errors.slice(0, 5))
+/* ───────── 3. M2: queue, shuffle, repeat, gapless, Windows integration ───────── */
+const P = () => win.evaluate(() => window.__resonanceDebug.player())
+const store = (fn, ...args) => win.evaluate(([f, a]) => new Function('s', 'args', `return (${f})(s, args)`)(window.__resonanceDebug.store.getState(), a), [fn.toString(), args])
+const desktop = () => app.evaluate(() => globalThis.__resonance.desktop.debug())
+const glass = album('Glass Gardens')
+const glassTracks = lib.tracks.filter((t) => t.album === 'Glass Gardens').sort((a, b) => (a.discNo - b.discNo) || (a.trackNo - b.trackNo))
 
-report.durationMs = Date.now() - t0
-await app.close()
+// double-click a row → that track plays in album order
+await go(win, `#/album/${glass.id}`)
+await win.locator(`[role="row"][data-track-id="${glassTracks[1].id}"]`).dblclick()
+const dbl = await until(async () => { const p = await P(); return p.currentId === glassTracks[1].id && p.isPlaying ? p : null }, 6000)
+check('double-click plays that row', dbl, dbl ?? (await P()))
+
+// shuffle on keeps the current track and puts it first; off restores album order from it
+await win.getByRole('button', { name: 'Enable shuffle' }).click()
+await sleep(200)
+let p1 = await P()
+const curIdx = glassTracks.findIndex((t) => t.id === p1.currentId)
+check('shuffle on keeps the current track first', p1.shuffle && p1.currentId === glassTracks[1].id && p1.order[0] === curIdx && p1.cursor === 0 && new Set(p1.order).size === glassTracks.length, { order: p1.order, cursor: p1.cursor })
+await win.getByRole('button', { name: 'Disable shuffle' }).click()
+await sleep(200)
+p1 = await P()
+check('shuffle off returns to album order from the current track', !p1.shuffle && p1.order.join() === '0,1,2,3' && p1.cursor === 1 && p1.currentId === glassTracks[1].id, { order: p1.order, cursor: p1.cursor })
+
+// repeat cycles off → all → one → off
+const repeats = []
+for (const label of ['Enable repeat', 'Enable repeat one', 'Disable repeat']) {
+  await win.getByRole('button', { name: label }).click()
+  await sleep(120)
+  repeats.push((await P()).repeat)
+}
+check('repeat cycles all → one → off', repeats.join() === 'all,one,off', repeats)
+
+// prev: restarts after 3 s, goes back before
+await store((s) => s.seek(8000))
+await sleep(300)
+await win.getByRole('button', { name: 'Previous' }).click()
+await sleep(400)
+p1 = await P()
+check('previous after 3 s restarts the track', p1.currentId === glassTracks[1].id && p1.positionMs < 2500, { id: p1.currentId, pos: Math.round(p1.positionMs) })
+await win.getByRole('button', { name: 'Previous' }).click()
+await sleep(400)
+p1 = await P()
+check('previous within 3 s goes to the previous track', p1.currentId === glassTracks[0].id, { id: p1.currentId })
+
+// right-click → Add to queue / Play next, with a toast
+const neonTracks = lib.tracks.filter((t) => t.album === 'Neon Coast').sort((a, b) => a.trackNo - b.trackNo)
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[2].id}"]`).click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Add to queue' }).click()
+const toastSeen = await win.getByText('Added to queue').first().isVisible().catch(() => false)
+await win.locator(`[role="row"][data-track-id="${neonTracks[3].id}"]`).click({ button: 'right' })
+await sleep(350)
+await shot(win, '13-context-menu')
+await win.getByRole('menuitem', { name: 'Play next' }).click()
+await sleep(200)
+p1 = await P()
+check('context menu: play next goes first, add to queue goes last', p1.priority.join() === `${neonTracks[3].id},${neonTracks[2].id}`, p1.priority)
+check('toast confirms "Added to queue"', toastSeen)
+
+// queue panel shows both layers; drag the second queued song above the first
+await win.getByRole('button', { name: 'Queue', exact: true }).click()
+await win.getByText('Next in queue').waitFor({ timeout: 4000 }).catch(() => {})
+await sleep(400)
+await shot(win, '14-queue-panel')
+const panelText = await win.locator('aside[aria-label="Queue"]').innerText().catch(() => '')
+check('queue panel shows now playing, next in queue and next from the album', panelText.includes('Now playing') && panelText.includes('Next in queue') && panelText.includes('Next from: Glass Gardens'), panelText.slice(0, 200))
+const grips = win.locator('aside[aria-label="Queue"] [data-uid]')
+const g2 = await grips.nth(1).boundingBox()
+const g1 = await grips.nth(0).boundingBox()
+if (g1 && g2) {
+  await win.mouse.move(g2.x + 120, g2.y + g2.height / 2)
+  await win.mouse.down()
+  for (let i = 1; i <= 12; i++) await win.mouse.move(g2.x + 120, g2.y + g2.height / 2 - (i * (g2.y - g1.y + 20)) / 12)
+  await win.mouse.up()
+  await sleep(500)
+}
+p1 = await P()
+check('drag to reorder the queue', p1.priority.join() === `${neonTracks[2].id},${neonTracks[3].id}`, p1.priority)
+// remove one with its ✕, then clear
+await win.locator('aside[aria-label="Queue"] [aria-label="Remove from queue"]').first().click({ force: true })
+await sleep(200)
+const afterRemove = (await P()).priority
+await store((s) => s.addToQueue([1, 2]))
+await win.getByRole('button', { name: 'Clear queue' }).click()
+await sleep(200)
+check('remove from queue, then clear queue', afterRemove.length === 1 && (await P()).priority.length === 0, { afterRemove })
+
+// unplayable files in the queue are skipped
+const alac = byTitle('Quiet Room')
+await store((s, [a, b]) => s.addToQueue([a, b]), alac.id, neonTracks[0].id)
+await win.getByRole('button', { name: 'Next' }).click()
+await sleep(500)
+p1 = await P()
+check('unplayable (ALAC) queue item is skipped', p1.currentId === neonTracks[0].id, { current: p1.currentId })
+
+// keyboard: → seeks +5 s, Ctrl+S toggles shuffle
+await store((s) => s.seek(4000))
+await sleep(300)
+const posA = (await P()).positionMs
+await win.locator('body').press('ArrowRight')
+await sleep(300)
+const posB = (await P()).positionMs
+await win.keyboard.press('Control+s')
+await sleep(150)
+const shufKey = (await P()).shuffle
+await win.keyboard.press('Control+s')
+check('→ seeks 5 s forward, Ctrl+S toggles shuffle', posB - posA > 4000 && posB - posA < 6500 && shufKey === true, { delta: Math.round(posB - posA), shufKey })
+
+// gapless: the next track is pre-loaded on the standby deck and takes over without a load
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).dblclick()
+// (it may already be playing: double-click restarts it, so wait for the reload to finish)
+await until(async () => { const p = await P(); return p.isPlaying && p.engine.activeTrack === neonTracks[0].id && p.durationMs > 0 && p.positionMs < 3000 }, 5000)
+const dur = (await P()).durationMs
+await store((s, [d]) => s.seek(d - 3000), dur)
+const armed = await until(async () => { const p = await P(); return p.engine.standbyTrack === neonTracks[1].id && p.engine.standbyReady >= 3 ? p.engine : null }, 3000, 100)
+const deckBefore = (await P()).engine.active
+const handed = await until(async () => { const p = await P(); return p.currentId === neonTracks[1].id && p.isPlaying ? p : null }, 6000, 50)
+check('gapless: next track pre-armed on the standby deck', armed, armed ?? (await P()).engine)
+check('gapless: standby deck takes over at the end', handed && handed.engine.active !== deckBefore && handed.history.at(-1) === neonTracks[0].id, handed?.engine)
+
+// Windows media flyout metadata + taskbar buttons + tray (state reported to main)
+await sleep(800)
+const media = await win.evaluate(() => window.__resonanceDebug.media())
+check('media session metadata and artwork', media.title === neonTracks[1].title && media.state === 'playing' && media.artwork?.startsWith('data:image/'), media)
+const d1 = await until(async () => { const d = await desktop(); return d.snapshot.trackId === neonTracks[1].id ? d : null }, 3000)
+check('taskbar buttons and tray follow the player', d1 && d1.tray && d1.thumbar.map((b) => b.tooltip).join() === 'Previous,Pause,Next' && d1.thumbar.every((b) => !b.disabled), d1)
+await app.evaluate(() => globalThis.__resonance.desktop.pressThumbar('Next'))
+const viaThumb = await until(async () => { const p = await P(); return p.currentId === neonTracks[2].id ? p : null }, 3000)
+check('taskbar "Next" button skips', viaThumb, (await P()).currentId)
+await app.evaluate(() => globalThis.__resonance.desktop.pressThumbar('Pause'))
+await until(async () => !(await P()).isPlaying, 3000)
+const d2 = await until(async () => { const d = await desktop(); return d.thumbar[1]?.tooltip === 'Play' ? d : null }, 3000)
+check('taskbar "Pause" pauses and the button turns into Play', d2 && !(await P()).isPlaying, d2?.thumbar)
+
+// state to restore: shuffled album, one queued song, paused at ~12 s
+await go(win, `#/album/${glass.id}`)
+await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
+await until(async () => (await P()).isPlaying, 4000)
+await win.getByRole('button', { name: 'Enable shuffle' }).click()
+await store((s, [id]) => s.addToQueue([id]), neonTracks[3].id)
+await store((s) => s.seek(12000))
+await sleep(400)
+await win.keyboard.press('Space')
+await sleep(400)
+// changes made just before closing (inside the 1 s save debounce, no pause event): only the close-time save carries them
+await store((s, [id]) => s.addToQueue([id]), neonTracks[0].id)
+await store((s) => s.seek(15000))
+await sleep(150)
+const savedState = await P()
+
+/* Close the window like a user (✕): the renderer gets a final save before it goes away */
+const closed = new Promise((r) => app.once('close', r))
+await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+await Promise.race([closed, sleep(10000)])
+
+/* ───────── 4. Restart: state comes back, paused ───────── */
+{
+  const { app: app2, win: win2 } = await launch({ RESONANCE_USER_DATA: profile, RESONANCE_TEST_FOLDERS: library })
+  const P2 = () => win2.evaluate(() => window.__resonanceDebug.player())
+  const restored = await until(async () => { const p = await P2(); return p.currentId != null && p.durationMs > 0 ? p : null }, 15000, 200)
+  await sleep(800)
+  const r = await P2()
+  check('restores the current track, paused', r.currentId === savedState.currentId && !r.isPlaying, { saved: savedState.currentId, restored: r.currentId, playing: r.isPlaying })
+  check('restores the position', Math.abs(r.positionMs - savedState.positionMs) < 1500, { saved: Math.round(savedState.positionMs), restored: Math.round(r.positionMs) })
+  check('restores the queue, shuffle order and settings', r.shuffle && r.order.join() === savedState.order.join() && r.cursor === savedState.cursor && r.priority.join() === savedState.priority.join() && r.history.length === savedState.history.length, { order: [savedState.order, r.order], priority: [savedState.priority, r.priority] })
+  void restored
+  await shot(win2, '15-restored')
+
+  // close to tray: the window hides, the app keeps running
+  await win2.evaluate(() => window.resonance.settings.set({ ui: { closeToTray: true } }))
+  await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  await sleep(500)
+  const hidden = await app2.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0]
+    return w && !w.isDestroyed() && !w.isVisible()
+  })
+  check('close to tray hides the window instead of quitting', hidden)
+  await win2.evaluate(() => window.resonance.settings.set({ ui: { closeToTray: false } }))
+
+  const errors = report.console.filter((l) => l.startsWith('[error]') || l.startsWith('[pageerror]'))
+  check('no renderer errors', errors.length === 0, errors.slice(0, 5))
+  report.durationMs = Date.now() - t0
+  await app2.close()
+}
+
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 console.log(`\n${report.checks.length - failed}/${report.checks.length} checks passed — screenshots in .test-data/smoke`)
 process.exit(failed ? 1 : 0)

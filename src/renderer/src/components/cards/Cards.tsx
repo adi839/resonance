@@ -6,7 +6,9 @@ import type { AlbumRow, ArtistRow, PlayContext } from '@shared/types'
 import { cn } from '../../lib/util'
 import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
+import { Mic2 } from 'lucide-react'
 import { Cover } from '../Cover'
+import { ContextMenuFor } from '../menus/menus'
 import { PlayButton } from '../common/controls'
 import { useScrollContainer, useScrollMargin } from '../layout/ScrollArea'
 
@@ -17,7 +19,7 @@ function useContextPlaying(type: PlayContext['type'], id: string): boolean {
 function playOrToggle(ctx: PlayContext): void {
   const s = usePlayer.getState()
   if (s.context?.type === ctx.type && s.context.id === ctx.id && s.currentId != null) s.toggle()
-  else s.playContext(ctx, 0)
+  else s.playContext(ctx)
 }
 
 export function albumContext(album: AlbumRow): PlayContext {
@@ -38,8 +40,12 @@ function CardShell({
   subtitle,
   playing,
   onPlay,
-  playLabel
+  playLabel,
+  menuContext,
+  goTo
 }: {
+  menuContext: () => PlayContext
+  goTo?: { label: string; icon: ReactNode; to: string }
   onOpen: () => void
   art: ReactNode
   title: string
@@ -49,6 +55,7 @@ function CardShell({
   playLabel: string
 }) {
   return (
+    <ContextMenuFor ctx={menuContext} goTo={goTo}>
     <div
       role="link"
       tabIndex={0}
@@ -74,6 +81,7 @@ function CardShell({
         <div className="mt-0.5 truncate text-[13px] text-muted">{subtitle}</div>
       </div>
     </div>
+    </ContextMenuFor>
   )
 }
 
@@ -89,6 +97,8 @@ export const AlbumCard = memo(function AlbumCard({ album, subtitle }: { album: A
       playing={playing}
       onPlay={() => playOrToggle(albumContext(album))}
       playLabel={t('player.playAlbum', { name: album.title })}
+      menuContext={() => albumContext(album)}
+      goTo={album.artistId != null ? { label: t('menu.goToArtist'), icon: <Mic2 className="h-4 w-4" />, to: `/artist/${album.artistId}` } : undefined}
     />
   )
 })
@@ -105,6 +115,7 @@ export const ArtistCard = memo(function ArtistCard({ artist }: { artist: ArtistR
       playing={playing}
       onPlay={() => playOrToggle(artistContext(artist))}
       playLabel={t('player.playAlbum', { name: artist.name })}
+      menuContext={() => artistContext(artist)}
     />
   )
 })

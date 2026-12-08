@@ -2,7 +2,9 @@ import { motion } from 'motion/react'
 import { Tooltip } from 'radix-ui'
 import { useEffect } from 'react'
 import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet } from 'react-router'
+import { Toaster } from './components/common/Toaster'
 import { PlayerBar } from './components/layout/PlayerBar'
+import { RightPanel } from './components/layout/RightPanel'
 import { ScrollArea } from './components/layout/ScrollArea'
 import { Sidebar } from './components/layout/Sidebar'
 import { TopBar } from './components/layout/TopBar'
@@ -34,6 +36,8 @@ function useShortcuts(): void {
         return
       }
       if (isTyping(e)) return
+      // keys already handled by a widget (menus, sliders, dialogs) are not shortcuts
+      if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="menu"],[role="dialog"],[role="listbox"]')) return
       const p = usePlayer.getState()
       if (e.code === 'Space') {
         // A button focused by keyboard keeps its own Space behaviour; one that only holds focus
@@ -45,6 +49,18 @@ function useShortcuts(): void {
         if (!e.repeat) p.toggle()
       } else if (e.ctrlKey && e.key === 'ArrowRight') p.next()
       else if (e.ctrlKey && e.key === 'ArrowLeft') p.prev()
+      else if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        // seek ±5 s, Shift ±15 s (D24); sliders handle their own arrows
+        if ((e.target as HTMLElement).closest('[role="slider"]')) return
+        e.preventDefault()
+        p.seekBy((e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 15_000 : 5_000))
+      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        p.toggleShuffle()
+      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault()
+        p.cycleRepeat()
+      }
       else if (e.altKey && e.key === 'ArrowLeft') navigate(-1)
       else if (e.altKey && e.key === 'ArrowRight') navigate(1)
     }
@@ -84,15 +100,17 @@ function Shell() {
       <TopBar />
       <div className="flex min-h-0 flex-1 gap-2 px-2">
         <Sidebar />
-        <main className="relative min-w-0 flex-1 overflow-hidden rounded-xl bg-elevated">
+        <main className="@container relative min-w-0 flex-1 overflow-hidden rounded-xl bg-elevated">
           <ScrollArea>
             <motion.div key={location.pathname} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}>
               {outlet}
             </motion.div>
           </ScrollArea>
         </main>
+        <RightPanel />
       </div>
       <PlayerBar />
+      <Toaster />
     </div>
   )
 }

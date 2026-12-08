@@ -36,7 +36,7 @@ export function GenrePage() {
           onClick={() => {
             const s = usePlayer.getState()
             if (s.context?.type === 'genre' && s.context.id === ctx.id && s.currentId != null) s.toggle()
-            else s.playContext({ ...ctx, trackIds: tracks.map((x) => x.id) }, 0)
+            else s.playContext({ ...ctx, trackIds: tracks.map((x) => x.id) })
           }}
         />
       </div>

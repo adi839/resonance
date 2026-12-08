@@ -335,9 +335,10 @@ interface ResonanceApi {
   };
   player: {
     loadState(): Promise<PersistedPlayerState | null>;
-    saveState(s: PersistedPlayerState): void;                       // fire-and-forget, debounced by caller
-    broadcast(s: PlayerSnapshot): void;                             // → mini-player, tray, thumbar
+    saveState(s: PlayerSave): Promise<void>;                         // queue only when changed; position every 5 s
+    broadcast(s: PlayerSnapshot): Promise<void>;                     // → tray, thumbar (later the mini-player)
     onCommand(cb: (c: PlayerCommand) => void): Unsubscribe;          // from tray / thumbar / mini / global keys
+    onFlush(cb: () => void): Unsubscribe;                            // main is quitting: send the final save
   };
   history: {
     log(e: PlayEventInput): Promise<void>;
@@ -399,6 +400,7 @@ interface ResonanceApi {
     cache: { size(): Promise<CacheSize>; clear(what: ('covers'|'http'|'lyrics'|'features')[]): Promise<void> };
     power: { onBatteryChanged(cb: (onBattery: boolean) => void): Unsubscribe };
     version(): Promise<string>;
+    showInFolder(trackId: number): Promise<void>;                    // Explorer, file selected
   };
 }
 ```
@@ -412,20 +414,27 @@ main UI's preload.
 
 ### 5.1 Queue (`shared/core/queue.ts`)
 ```ts
-interface QueueState {
+interface QueueState {                     // as built in M2
   context: { type: ContextType; id: string; name: string; trackIds: number[] } | null; // original order
   order: number[];          // permutation of context indices (identity when shuffle is off)
-  cursor: number;           // position in `order` of the current context track
+  cursor: number;           // position in `order` of the last context track played (-1 = none yet)
   priority: QueueItem[];    // "Play next" items go to the head, "Add to queue" items go to the end
-  current: QueueItem | null;// {uid, trackId, origin: 'context'|'priority'|'smart'|'autoplay'}
-  history: QueueItem[];     // played, newest last, capped at 500
-  smartInserts: Record<number, QueueItem>; // keyed by `order` position, re-generated per pass
-  shuffle: boolean; smartShuffle: boolean; repeat: 'off'|'all'|'one';
-  shuffleSeed: number;      // shuffles are reproducible from (seed, context)
+  autoplay: QueueItem[];    // radio tracks after the context ends (filled by M6)
+  current: QueueItem | null;// {uid, trackId, origin: 'context'|'priority'|'autoplay', index?, ctx?}
+  history: QueueItem[];     // played, newest last, capped at 500; queued items tagged with the context they played in
+  shuffle: boolean; repeat: 'off'|'all'|'one';
+  seed: number; pass: number; // shuffles are reproducible from (seed, pass, context)
+  playId: number;           // bumps whenever the current track must (re)start
+  ended: boolean;           // nothing left: playback stopped, parked on the first track
+  nextUid: number;
 }
+// M6 adds smart-shuffle inserts (keyed by `order` position, re-generated per pass).
 ```
-All operations are pure `(state, action) → state`: `playContext`, `next(auto|user)`, `prev(positionMs)`,
-`jumpTo`, `playNext`, `addToQueue`, `move`, `remove`, `clear`, `setShuffle`, `setRepeat`, `appendAutoplay`.
+All operations are pure `(state, action, env) → state`: `playContext`, `next(auto|user)`, `prev(positionMs)`,
+`jumpToContext`, `jumpToPriority`, `playNext`, `addToQueue`, `reorderPriority`, `removePriority`,
+`removeUpcoming`, `clearPriority`, `setShuffle`, `setRepeat`, `appendAutoplay`. `env` gives artist/album keys
+and playability (from the in-memory library). `peekNext` returns what an automatic advance would play, so the
+engine can pre-load it for gapless playback.
 
 - **next**:
   1. Repeat-one plus an automatic advance → replay the current track (a user "next" still advances).
@@ -434,7 +443,10 @@ All operations are pure `(state, action) → state`: `playContext`, `next(auto|u
   4. Otherwise move `cursor + 1`.
   5. At the end of the context: repeat-all wraps (a fresh shuffle pass, whose first track is never the
      last track or its artist); otherwise autoplay asks `recs.radio`, or playback stops.
-- **prev**: if the position is > 3 s, restart the track; otherwise step back through `history`.
+- **prev**: if the position is > 3 s, restart the track. Otherwise step back through what played in *this*
+  context (queued songs included); with no such history, go to the previous track in the context's order;
+  otherwise restart. (Start an album at track 2, press previous: track 1, never a song from an earlier context.)
+- **jumpToPriority** skips the songs queued before the chosen one (like Spotify).
 - **setShuffle(true)**: keep the current track; the new `order` is `[current, ...artistSpread(rest)]`.
   **setShuffle(false)**: `order` becomes the identity, and `cursor` moves to the current track's original
   index. Both orders are derivable, and the original is always kept.
@@ -562,6 +574,12 @@ read; Resonance never downloads audio and never calls download tools.**
                                                            ├→ preamp(Gain) → EQ: 10×Biquad (31 Hz lowshelf … 16 kHz highshelf, peaking between)
 <audio B> → MediaElementSource → fadeB(Gain) → rgB(Gain) ┘    → volume(Gain) → limiter(DynamicsCompressor) → analyser → destination
 ```
+**Built in M2:** both decks, their fade gains, volume and analyser (`deck → fade → volume → analyser`), the
+pre-load, the 25 ms scheduler, gapless hand-over (standby started 35 ms early under a 10 ms micro-fade) and
+equal-power crossfade (driven by `playback.crossfadeSec`, default 0; its UI comes in M7). The store calls
+`engine.setNext({ trackId, allowCrossfade })` after every queue change; the engine emits `advance` after a
+hand-over and `ended` when the standby wasn't ready (the store then loads the next track). ReplayGain, pre-amp,
+EQ and the limiter are added in M7.
 - `engine.ts` is a state machine that tracks the **active** and **standby** decks. It:
   - pre-loads the next track ~20 s before the end;
   - runs a 25 ms scheduler to start the standby deck early;
@@ -623,8 +641,12 @@ read; Resonance never downloads audio and never calls download tools.**
 - `app.requestSingleInstanceLock()`: a second launch focuses the existing window (and later opens files
   passed in argv).
 - `app.setAppUserModelId('app.resonance.player')`, so the Windows media flyout shows "Resonance".
-- Taskbar: `setThumbarButtons([prev, play/pause, next])` (re-applied when the play state changes), plus
-  `setProgressBar` during scans.
+- Taskbar: `setThumbarButtons([prev, play/pause, next])` (re-applied when the play state changes and after
+  show/restore, since Windows drops them when the taskbar button is re-created), plus `setProgressBar` during
+  scans. Thumbar and tray icons are rendered from SVG with sharp at startup (100/150/200 %), so the repo holds no
+  binary icons (`main/desktop.ts`).
+- Quit: the window's `close` (and `before-quit` for tray → Quit) sends `player:flush`, waits up to 800 ms for
+  the renderer's final save, then closes.
 - Tray: play/pause, next, prev, show and quit in a context menu; left click toggles the window. Closing to
   the tray is a setting.
 - Media keys: through SMTC/mediaSession by default; the `globalShortcut` fallback is an opt-in setting.

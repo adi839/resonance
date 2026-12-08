@@ -279,7 +279,7 @@ function FoldersTab() {
           onClick={() => {
             const s = usePlayer.getState()
             if (s.context?.type === 'folder' && s.context.id === current && s.currentId != null) s.toggle()
-            else s.playContext({ ...ctx, trackIds: view.all.map((x) => x.id) }, 0)
+            else s.playContext({ ...ctx, trackIds: view.all.map((x) => x.id) })
           }}
         />
       </div>

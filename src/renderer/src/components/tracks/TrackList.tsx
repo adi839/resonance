@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, Clock3, Disc3, Play } from 'lucide-react'
-import { memo, useMemo, useRef, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { t } from '@shared/i18n'
 import type { PlayContext, TrackRow } from '@shared/types'
@@ -8,6 +8,7 @@ import { formatDuration, formatRelative } from '../../lib/format'
 import { cn } from '../../lib/util'
 import { usePlayer } from '../../stores/player'
 import { Cover } from '../Cover'
+import { TrackMenuArea } from '../menus/menus'
 import { useScrollContainer, useScrollMargin } from '../layout/ScrollArea'
 import { EqBars } from './EqBars'
 
@@ -76,13 +77,15 @@ export function TrackList({ tracks, context, variant = 'full', sort, onSort, emp
 
   const currentId = usePlayer((s) => s.currentId)
   const isPlaying = usePlayer((s) => s.isPlaying)
+  const playTrack = useCallback((id: number) => usePlayer.getState().playTrackIn(playContext, id), [playContext])
 
   if (tracks.length === 0) {
     return <p className="px-8 py-10 text-sm text-muted">{emptyText ?? t('library.noResults')}</p>
   }
 
   return (
-    <div role="grid" aria-rowcount={tracks.length} className="px-4 pb-8 md:px-6">
+    <TrackMenuArea onPlay={playTrack} className="px-4 pb-8 md:px-6">
+      <div role="grid" aria-rowcount={tracks.length}>
       <Header variant={variant} sort={sort} onSort={onSort} />
       <div ref={listRef} style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
         {virtualizer.getVirtualItems().map((v) => {
@@ -104,14 +107,15 @@ export function TrackList({ tracks, context, variant = 'full', sort, onSort, emp
                   variant={variant}
                   isCurrent={it.track.id === currentId}
                   isPlaying={isPlaying}
-                  onPlay={() => usePlayer.getState().playTrackIn(playContext, it.track.id)}
+                  onPlay={playTrack}
                 />
               )}
             </div>
           )
         })}
       </div>
-    </div>
+      </div>
+    </TrackMenuArea>
   )
 }
 
@@ -158,15 +162,17 @@ interface RowProps {
   variant: NonNullable<TrackListProps['variant']>
   isCurrent: boolean
   isPlaying: boolean
-  onPlay: () => void
+  onPlay: (trackId: number) => void
 }
 
-const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onPlay }: RowProps) {
+const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onPlay: playId }: RowProps) {
+  const onPlay = (): void => playId(track.id)
   const number = variant === 'album' ? (track.trackNo ?? index + 1) : index + 1
   const primaryArtist = track.artistIds[0]
   return (
     <div
       role="row"
+      data-track-id={track.id}
       aria-rowindex={index + 1}
       aria-selected={isCurrent}
       tabIndex={0}

@@ -1,4 +1,4 @@
-import { ListMusic, Mic2, Pause, Play, Repeat, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ListMusic, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -7,8 +7,10 @@ import { engine } from '../../audio/engine'
 import { formatDuration } from '../../lib/format'
 import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
+import { useSettings } from '../../stores/settings'
 import { Cover } from '../Cover'
 import { IconButton, keepFocus, Slider } from '../common/controls'
+import { toggleQueuePanel } from './RightPanel'
 
 /** Current position, refreshed every animation frame while playing. */
 function usePosition(): number {
@@ -70,9 +72,12 @@ function NowPlaying() {
 
 function Transport() {
   const isPlaying = usePlayer((s) => s.isPlaying)
-  const hasTrack = usePlayer((s) => s.currentId != null || s.context != null)
+  const hasTrack = usePlayer((s) => s.currentId != null)
   const durationMs = usePlayer((s) => s.durationMs)
-  const { toggle, next, prev, seek } = usePlayer.getState()
+  const shuffle = usePlayer((s) => s.queue.shuffle)
+  const repeat = usePlayer((s) => s.queue.repeat)
+  const { toggle, next, prev, seek, toggleShuffle, cycleRepeat } = usePlayer.getState()
+  const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat
   const pos = usePosition()
   const [drag, setDrag] = useState<number | null>(null)
   const shown = drag ?? pos
@@ -80,8 +85,9 @@ function Transport() {
   return (
     <div className="flex w-full max-w-[720px] flex-col items-center gap-1">
       <div className="flex items-center gap-4">
-        <IconButton label={t('player.shuffle')} size="sm" disabled>
+        <IconButton label={shuffle ? t('player.shuffleOn') : t('player.shuffleOff')} size="sm" active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle} className="relative">
           <Shuffle className="h-[18px] w-[18px]" />
+          {shuffle && <ActiveDot />}
         </IconButton>
         <IconButton label={t('player.previous')} size="sm" disabled={!hasTrack} onClick={prev}>
           <SkipBack className="h-5 w-5" fill="currentColor" />
@@ -105,8 +111,16 @@ function Transport() {
         <IconButton label={t('player.next')} size="sm" disabled={!hasTrack} onClick={next}>
           <SkipForward className="h-5 w-5" fill="currentColor" />
         </IconButton>
-        <IconButton label={t('player.repeat')} size="sm" disabled>
-          <Repeat className="h-[18px] w-[18px]" />
+        <IconButton
+          label={repeat === 'off' ? t('player.repeatOff') : repeat === 'all' ? t('player.repeatAll') : t('player.repeatOne')}
+          size="sm"
+          active={repeat !== 'off'}
+          aria-pressed={repeat !== 'off'}
+          onClick={cycleRepeat}
+          className="relative"
+        >
+          <RepeatIcon className="h-[18px] w-[18px]" />
+          {repeat !== 'off' && <ActiveDot />}
         </IconButton>
       </div>
       <div className="flex w-full items-center gap-2 text-[11px] text-muted tabular">
@@ -130,6 +144,8 @@ function Transport() {
   )
 }
 
+const ActiveDot = () => <span className="absolute bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-accent" aria-hidden />
+
 function VolumeControl() {
   const volume = usePlayer((s) => s.volume)
   const muted = usePlayer((s) => s.muted)
@@ -147,6 +163,7 @@ function VolumeControl() {
 }
 
 export function PlayerBar() {
+  const queueOpen = useSettings((s) => s.settings?.ui.rightPanel === 'queue')
   return (
     <footer className="grid h-[84px] shrink-0 grid-cols-[minmax(180px,1fr)_minmax(320px,2fr)_minmax(180px,1fr)] items-center gap-4 px-4" aria-label={t('player.nowPlaying')}>
       <NowPlaying />
@@ -157,8 +174,9 @@ export function PlayerBar() {
         <IconButton label={t('player.lyrics')} size="sm" disabled>
           <Mic2 className="h-[18px] w-[18px]" />
         </IconButton>
-        <IconButton label={t('player.queue')} size="sm" disabled>
+        <IconButton label={queueOpen ? t('player.hideQueue') : t('player.showQueue')} size="sm" active={queueOpen} aria-pressed={queueOpen} onClick={toggleQueuePanel} className="relative">
           <ListMusic className="h-[18px] w-[18px]" />
+          {queueOpen && <ActiveDot />}
         </IconButton>
         <VolumeControl />
       </div>

@@ -4,7 +4,10 @@ import type {
   Folder,
   GenreRow,
   LibraryDelta,
+  PersistedPlayerState,
   PlayerCommand,
+  PlayerSave,
+  PlayerSnapshot,
   ScanProgress,
   TracksPage
 } from '../types'
@@ -26,7 +29,11 @@ export interface InvokeContract {
   'folders:remove': [[id: number], Folder[]]
   'settings:get': [[], Settings]
   'settings:set': [[patch: DeepPartial<Settings>], Settings]
+  'player:loadState': [[], PersistedPlayerState | null]
+  'player:saveState': [[state: PlayerSave], void]
+  'player:broadcast': [[snapshot: PlayerSnapshot], void]
   'app:version': [[], string]
+  'app:showInFolder': [[trackId: number], void]
 }
 
 /** Events (main → renderer). */
@@ -35,6 +42,8 @@ export interface EventContract {
   'library:changed': LibraryDelta
   'settings:changed': Settings
   'player:command': PlayerCommand
+  /** main is about to quit: send the final player state now */
+  'player:flush': null
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -67,10 +76,15 @@ export interface ResonanceApi {
     onChanged(cb: (s: Settings) => void): Unsubscribe
   }
   player: {
+    loadState(): Promise<PersistedPlayerState | null>
+    saveState(s: PlayerSave): Promise<void>
+    broadcast(s: PlayerSnapshot): Promise<void>
     onCommand(cb: (c: PlayerCommand) => void): Unsubscribe
+    onFlush(cb: () => void): Unsubscribe
   }
   app: {
     version(): Promise<string>
+    showInFolder(trackId: number): Promise<void>
     platform: string
   }
 }
