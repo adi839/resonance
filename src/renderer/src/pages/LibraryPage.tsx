@@ -10,7 +10,7 @@ import { TrackList, type SortKey, type SortState } from '../components/tracks/Tr
 import { genreColor } from '../lib/genreColor'
 import { useLibrary } from '../stores/library'
 import { usePlayer } from '../stores/player'
-import { EmptyState, GridSkeleton } from './common'
+import { EmptyState, GridSkeleton, ListSkeleton } from './common'
 
 const TABS: { tab: string; key: MessageKey }[] = [
   { tab: 'songs', key: 'library.songs' },
@@ -40,7 +40,7 @@ export function LibraryPage() {
         </div>
       </div>
       {status !== 'ready' ? (
-        <GridSkeleton />
+        tab === 'songs' || tab === 'folders' ? <ListSkeleton /> : <GridSkeleton />
       ) : count === 0 ? (
         <EmptyState icon={<FolderOpen className="h-9 w-9" />} title={scanning ? t('library.scanning') : t('library.empty')}>
           {!scanning && (

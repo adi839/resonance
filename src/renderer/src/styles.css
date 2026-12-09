@@ -19,6 +19,7 @@
   --accent-fg: #0b0712;
   --shadow-card: 0 8px 24px -8px rgb(0 0 0 / 0.6);
   --scrollbar: rgb(255 255 255 / 0.14);
+  --np-bar-mix: 34%;
   color-scheme: dark;
 }
 
@@ -36,6 +37,9 @@
   --accent-fg: #ffffff;
   --shadow-card: 0 8px 24px -10px rgb(0 0 0 / 0.25);
   --scrollbar: rgb(0 0 0 / 0.18);
+  --np-hero: #d9d6e4;
+  --np-hero-2: #c9c5d8;
+  --np-bar-mix: 22%;
   color-scheme: light;
 }
 
@@ -60,6 +64,35 @@
   syntax: '<color>';
   inherits: true;
   initial-value: #3b3b46;
+}
+/* Now-playing colours (src/renderer/src/lib/dynamicColor.ts), set inline on <html> from the playing cover. */
+@property --np-hero {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #2a2a33;
+}
+@property --np-hero-2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #141418;
+}
+@property --accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #a78bfa;
+}
+@property --accent-fg {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0b0712;
+}
+:root {
+  /* D54: 600 ms morph between covers */
+  transition:
+    --np-hero 600ms ease,
+    --np-hero-2 600ms ease,
+    --accent 600ms ease,
+    --accent-fg 600ms ease;
 }
 
 /* ───────── Base ───────── */
@@ -180,6 +213,70 @@ body {
   animation-play-state: paused;
 }
 
+/* Player bar: a soft wash of the playing cover's colour from the left */
+.np-bar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--np-hero) var(--np-bar-mix), var(--bg)) 0%,
+    color-mix(in oklab, var(--np-hero) calc(var(--np-bar-mix) * 0.35), var(--bg)) 45%,
+    var(--bg) 85%
+  );
+}
+
+/* Full-screen Now Playing backdrop */
+.np-gradient {
+  background:
+    radial-gradient(120% 90% at 12% 18%, color-mix(in oklab, var(--np-hero) 92%, transparent) 0%, transparent 62%),
+    radial-gradient(110% 90% at 92% 100%, color-mix(in oklab, var(--np-hero-2) 95%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, transparent 55%, color-mix(in oklab, var(--bg) 60%, transparent) 100%);
+}
+
+/* Blurred cover behind Now Playing drifts slowly (transform only: composited, no re-blur) */
+.np-drift {
+  transform: scale(1.25);
+  will-change: transform;
+  animation: np-drift 38s ease-in-out infinite alternate;
+}
+.np-still .np-drift {
+  animation: none;
+}
+@keyframes np-drift {
+  0% {
+    transform: scale(1.25) rotate(0deg) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.4) rotate(4deg) translate3d(-3%, 2%, 0);
+  }
+  100% {
+    transform: scale(1.3) rotate(-3deg) translate3d(3%, -2%, 0);
+  }
+}
+
+/* Placeholders that only show if loading takes a moment (no one-frame flashes) */
+.delayed-in {
+  animation: fade-in 200ms ease-out 150ms both;
+}
+
+/* Radix dialogs */
+.dialog-overlay[data-state='open'] {
+  animation: fade-in 160ms ease-out;
+}
+.dialog-content[data-state='open'] {
+  animation: dialog-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    /* Tailwind v4 centres with the separate `translate` property, so only nudge and scale here */
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
 /* Page header gradient fed by --hero */
 .hero-gradient {
   transition: --hero 700ms ease;
@@ -205,6 +302,8 @@ body {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    /* without this, infinite animations would flicker through their keyframes every frame */
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

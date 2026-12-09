@@ -9,6 +9,7 @@ import type {
   PlayerSave,
   PlayerSnapshot,
   ScanProgress,
+  SearchResults,
   TracksPage
 } from '../types'
 import type { DeepPartial, Settings } from '../settings'
@@ -24,6 +25,7 @@ export interface InvokeContract {
   'library:getGenres': [[], GenreRow[]]
   'library:getScanStatus': [[], ScanProgress]
   'library:rescan': [[full: boolean], void]
+  'search:query': [[q: string], SearchResults]
   'folders:list': [[], Folder[]]
   'folders:add': [[], Folder[]]
   'folders:remove': [[id: number], Folder[]]
@@ -64,6 +66,9 @@ export interface ResonanceApi {
     rescan(full?: boolean): Promise<void>
     onScanProgress(cb: (p: ScanProgress) => void): Unsubscribe
     onChanged(cb: (d: LibraryDelta) => void): Unsubscribe
+  }
+  search: {
+    query(q: string): Promise<SearchResults>
   }
   folders: {
     list(): Promise<Folder[]>

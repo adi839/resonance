@@ -8,6 +8,7 @@ import type { DesktopIntegration } from '../desktop'
 import type { PlayerStateService } from '../services/playerState'
 import { playerSaveSchema, playerSnapshotSchema } from './schemas'
 import type { FolderService } from '../services/folders'
+import type { SearchService } from '../services/search'
 import type { ScannerController } from '../services/scannerController'
 import type { SettingsService } from '../services/settings'
 import type { LibraryWatcher } from '../services/watcher'
@@ -39,6 +40,7 @@ export function broadcast<C extends EventChannel>(channel: C, payload: EventCont
 export interface IpcDeps {
   repo: LibraryRepo
   folders: FolderService
+  search: SearchService
   settings: SettingsService
   scanner: ScannerController
   watcher: LibraryWatcher
@@ -49,7 +51,7 @@ export interface IpcDeps {
 const none = z.tuple([])
 const int = z.number().int()
 
-export function registerIpc({ repo, folders, settings, scanner, watcher, playerState, desktop }: IpcDeps): void {
+export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop }: IpcDeps): void {
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -62,6 +64,7 @@ export function registerIpc({ repo, folders, settings, scanner, watcher, playerS
   handle('library:getGenres', none, () => repo.getGenres())
   handle('library:getScanStatus', none, () => scanner.getStatus())
   handle('library:rescan', z.tuple([z.boolean()]), (full) => scanner.scan(full))
+  handle('search:query', z.tuple([z.string().max(200)]), (q) => search.query(q))
 
   handle('folders:list', none, () => repo.getFolders())
   handle('folders:add', none, async () => {
@@ -82,6 +85,7 @@ export function registerIpc({ repo, folders, settings, scanner, watcher, playerS
   })
   handle('folders:remove', z.tuple([int]), async (id) => {
     folders.remove(id)
+    scanner.reindex()
     await resync()
     broadcast('library:changed', { added: [], updated: [], removed: [] })
     return repo.getFolders()

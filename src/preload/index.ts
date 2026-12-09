@@ -30,6 +30,9 @@ const api: ResonanceApi = {
     onScanProgress: (cb) => on('library:scanProgress', cb),
     onChanged: (cb) => on('library:changed', cb)
   },
+  search: {
+    query: (q) => invoke('search:query', q)
+  },
   folders: {
     list: () => invoke('folders:list'),
     add: () => invoke('folders:add'),

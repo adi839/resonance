@@ -1,6 +1,6 @@
 # Resonance — Architecture
 
-Status: **draft for review (M0)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
+Status: **M0 design, updated as milestones land (M3 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
 Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 
 ---
@@ -303,15 +303,26 @@ CREATE VIRTUAL TABLE search_tri USING fts5(
 );
 ```
 
-**Search pipeline** (`search.query(q)`, target < 30 ms for 20k tracks):
-1. Normalise `q` (NFKD, strip diacritics, lowercase).
-2. Query FTS5 `search_fts` with prefix terms, ranked by `bm25` with column weights: title > artist > album > lyrics.
-3. If fewer than 10 hits, query `search_tri` (catches substrings and many typos).
-4. Re-rank the merged candidates in memory with **uFuzzy** over normalised names (forgives transpositions
-   and dropped letters), plus a popularity boost from `track_stats`.
-5. Return results grouped as top result, tracks, artists, albums, playlists and lyrics matches.
+**Search pipeline** (`main/services/search.ts`, target < 30 ms for 20k tracks), **as built in M3**:
+1. Normalise `q` with `normalize()` (NFKD, diacritics removed, lowercase, punctuation → spaces).
+2. FTS5 `search_fts`, every word as a prefix (`"word"*`), run **per kind inside its rowid range**
+   (rowid = kind × 10⁹ + id: track 1, album 2, artist 3, genre 4):
+   a. title matches only (`primary_text : (…)`), ranked by `bm25` (weights: title 10, artist/album 3, lyrics 1);
+   b. any-column matches in rowid order (no ranking, stops at the limit).
+   Caps: 300 tracks, 80 albums/artists, 30 genres per stage. Ranking *all* matches cost ~30 ms for generic
+   words at 20k; one overall limit let albums crowd every song out (D101).
+3. If fewer than 10 candidates, `search_tri` with the query's trigrams OR-ed, ranked by bm25 (substrings, typos).
+4. Re-rank in memory with `shared/core/fuzzy.ts` `matchScore` (exact > prefix > word start > every word
+   matched by prefix / substring / OSA typo distance (1 edit for 4–6 letters, 2 from 7) > words run together),
+   over the title and over title + artist/album (× 0.85). Candidate order breaks ties.
+5. Return ids grouped as top result, tracks (50), albums (20), artists (20), genres (10); the renderer maps
+   them to rows. The top result prefers artist > album > genre > track on near-ties.
 
-Lyrics enter the index only when they are cached.
+Index maintenance (`main/db/searchIndex.ts`, runs in the scanner worker): both tables store normalised text
+under the shared rowid; tracks are re-synced per scanner chunk, albums/artists/genres rewritten at the end of
+a scan; scans that rewrite ≥ 2,000 existing tracks rebuild instead (≈0.2 s for 20k); segments are merged
+(`optimize`, ≈80 ms) after ≥ 500 row writes. A `search.version` kv row triggers a rebuild when the index
+format changes. Popularity boost from `track_stats` arrives with M4; lyrics enter the index (M5) only when cached.
 
 ---
 
@@ -389,7 +400,7 @@ interface ResonanceApi {
     refreshImport(id: number): Promise<ImportSummary>;               // re-read the source, keep manual choices
     exportM3U(id: number): Promise<string | null>;
   };
-  search: { query(q: string, opts?: { limit?: number }): Promise<SearchResults> };
+  search: { query(q: string): Promise<SearchResults> };            // ids by kind + top hit + tookMs (M3)
   settings: {
     get(): Promise<Settings>;  set(patch: DeepPartial<Settings>): Promise<Settings>;
     onChanged(cb: (s: Settings) => void): Unsubscribe;
@@ -592,8 +603,11 @@ EQ and the limiter are added in M7.
   - metadata, with artwork as a data URL of the 512 px cover;
   - `setPositionState`;
   - action handlers for play, pause, previoustrack, nexttrack, seekto, seekbackward/forward and stop.
-- `visualizer.ts` reads the AnalyserNode (`fftSize` 2048, log-binned bars) in rAF. It is disabled when on
-  battery, when reduced motion is preferred, or when the visualizer setting is off.
+- The visualizer (`components/nowplaying/Visualizer.tsx` + `shared/core/spectrum.ts`) reads the AnalyserNode
+  (`fftSize` 2048) in rAF, capped at ~60 fps: 64 log-spaced bands (40 Hz–16 kHz), peak bin per band with a
+  slight treble tilt, fast attack / slow release, drawn on a canvas in the accent colour. After a pause the
+  bars fall and the loop stops. It is off on battery (`navigator.getBattery()`), when reduced motion is
+  preferred, or when the visualizer setting is off (D55); the same rule pauses the Now Playing cover drift.
 - Error handling: a decode/network error on a deck marks the track `unplayable` for the session and skips
   to the next track.
 
@@ -618,9 +632,13 @@ EQ and the limiter are added in M7.
   styled with Tailwind; lucide icons plus custom sparkle and EQ-bars SVGs.
 - **Theme**:
   - CSS variables for tokens; dark default, light alternative.
-  - Dynamic colour uses CSS `@property`-registered colour variables (`--hero`, `--hero-2`, `--accent`),
-    so gradients **transition smoothly** when the cover changes.
-  - Each palette colour is adjusted to keep **WCAG AA** contrast against text.
+  - Dynamic colour (M3, `lib/dynamicColor.ts`, maths in `shared/core/color.ts`): the playing album's
+    palette sets `--np-hero`, `--np-hero-2`, `--accent`, `--accent-fg` inline on `<html>`; they are
+    `@property`-registered colours with a 600 ms transition on `:root`, so gradients and accents morph
+    between covers. Page headers keep their own `--hero` (the page's album).
+  - Every cover colour is moved in lightness only as far as needed for **WCAG AA**: hero ≥ 4.5:1 and
+    hero-2 ≥ 7:1 with the theme's text colour, accent ≥ 4.5:1 on the page background, accent text black or
+    white. Grey covers keep the theme accent. Recomputed when the theme changes (D96–D98).
 - **Typography**: Inter Variable (bundled via `@fontsource-variable/inter`, so it works offline), with
   the display optical size used for big numbers.
 - **Pages**: Onboarding, Home, Search (Ctrl+K palette and full page), Library (Tracks / Albums / Artists /
@@ -650,7 +668,8 @@ EQ and the limiter are added in M7.
 - Tray: play/pause, next, prev, show and quit in a context menu; left click toggles the window. Closing to
   the tray is a setting.
 - Media keys: through SMTC/mediaSession by default; the `globalShortcut` fallback is an opt-in setting.
-- `powerMonitor`: battery state goes to the renderer (visualizer and analysis throttling).
+- Battery state: the renderer reads `navigator.getBattery()` directly (visualizer, cover drift); `powerMonitor`
+  remains the plan for main-side throttling (analysis, M6).
 - Mini-player:
   - a frameless, `alwaysOnTop` window with `backgroundMaterial: 'acrylic'`, 360×132 (expands to 360×360
     with cover);
@@ -718,8 +737,11 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
   - M3U round trip;
   - playlist import: parsers (Spotify export JSON, CSV header detection, M3U, text) and the matcher
     (junk stripping, version words, ISRC, duration tolerance, thresholds) on a fixture of tricky pairs.
+  - fuzzy matching (OSA distance, score order, typo limits), colour contrast (WCAG ratios, lightness search,
+    AA in both themes), visualizer bands (log spacing, smoothing) — added in M3.
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
-  Electron build).
+  Electron build); the search service and index writer are tested this way with the real migrations
+  (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
 - A synthetic library generator (20k fake tracks) drives perf checks for list scrolling, search latency
   and scan diffing.
 - ESLint + Prettier, and `tsc --noEmit` per process project.

@@ -1,42 +1,17 @@
-import { ListMusic, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ListMusic, Maximize2, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { t } from '@shared/i18n'
-import { engine } from '../../audio/engine'
+import { usePosition } from '../../audio/usePosition'
 import { formatDuration } from '../../lib/format'
 import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
 import { useSettings } from '../../stores/settings'
+import { useUi } from '../../stores/ui'
 import { Cover } from '../Cover'
 import { IconButton, keepFocus, Slider } from '../common/controls'
 import { toggleQueuePanel } from './RightPanel'
-
-/** Current position, refreshed every animation frame while playing. */
-function usePosition(): number {
-  const [pos, setPos] = useState(0)
-  const isPlaying = usePlayer((s) => s.isPlaying)
-  const currentId = usePlayer((s) => s.currentId)
-  useEffect(() => {
-    setPos(engine.positionMs)
-    if (!isPlaying) {
-      const id = setInterval(() => setPos(engine.positionMs), 250)
-      return () => clearInterval(id)
-    }
-    let raf = 0
-    let last = 0
-    const tick = (now: number): void => {
-      if (now - last > 100) {
-        last = now
-        setPos(engine.positionMs)
-      }
-      raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [isPlaying, currentId])
-  return pos
-}
 
 function NowPlaying() {
   const currentId = usePlayer((s) => s.currentId)
@@ -51,9 +26,17 @@ function NowPlaying() {
   }
   return (
     <motion.div key={track.id} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.25 }} className="flex min-w-0 items-center gap-3">
-      <Link to={track.albumId != null ? `/album/${track.albumId}` : '/'} aria-label={track.album ?? track.title} className="shrink-0">
+      <button
+        type="button"
+        aria-label={t('nowPlaying.open')}
+        onClick={() => useUi.getState().setNowPlaying(true)}
+        className="group relative shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-accent"
+      >
         <Cover hash={track.coverHash} size={64} seed={track.album ?? track.title} className="h-14 w-14 shadow-card" rounded="md" kind="track" />
-      </Link>
+        <span aria-hidden className="absolute inset-0 flex items-center justify-center rounded-md bg-black/45 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          <Maximize2 className="h-5 w-5 text-white" />
+        </span>
+      </button>
       <div className="min-w-0">
         <Link to={track.albumId != null ? `/album/${track.albumId}` : '/'} className="block truncate text-sm font-semibold text-fg hover:underline">
           {track.title}
@@ -165,7 +148,7 @@ function VolumeControl() {
 export function PlayerBar() {
   const queueOpen = useSettings((s) => s.settings?.ui.rightPanel === 'queue')
   return (
-    <footer className="grid h-[84px] shrink-0 grid-cols-[minmax(180px,1fr)_minmax(320px,2fr)_minmax(180px,1fr)] items-center gap-4 px-4" aria-label={t('player.nowPlaying')}>
+    <footer className="np-bar grid h-[84px] shrink-0 grid-cols-[minmax(180px,1fr)_minmax(320px,2fr)_minmax(180px,1fr)] items-center gap-4 px-4" aria-label={t('player.nowPlaying')}>
       <NowPlaying />
       <div className="flex justify-center">
         <Transport />
@@ -179,6 +162,9 @@ export function PlayerBar() {
           {queueOpen && <ActiveDot />}
         </IconButton>
         <VolumeControl />
+        <IconButton label={t('nowPlaying.open')} size="sm" onClick={() => useUi.getState().setNowPlaying(true)}>
+          <Maximize2 className="h-4 w-4" />
+        </IconButton>
       </div>
     </footer>
   )

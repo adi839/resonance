@@ -31,6 +31,8 @@ export interface Settings {
     sidebarCollapsed: boolean
     rightPanel: RightPanel
     visualizer: boolean
+    /** tint the player and accent colour from the playing cover */
+    dynamicColor: boolean
     closeToTray: boolean
     globalMediaKeys: boolean
   }
@@ -59,6 +61,7 @@ export const DEFAULT_SETTINGS: Settings = {
     sidebarCollapsed: false,
     rightPanel: null,
     visualizer: true,
+    dynamicColor: true,
     closeToTray: false,
     globalMediaKeys: false
   }

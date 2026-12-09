@@ -155,6 +155,21 @@ await go(win, '#/search?q=ebene')
 await shot(win, '07-search-diacritics')
 const searchHit = await win.getByText('Mireille Ébène').first().isVisible().catch(() => false)
 check('search ignores diacritics ("ebene")', searchHit)
+// M3: FTS5 + trigram search in main
+const typo = await win.evaluate(() => window.resonance.search.query('kito nigth drvie'))
+check('search forgives typos ("kito nigth drvie" finds Night Drive)', typo.tracks.length > 0, `${typo.tracks.length} tracks, trigram ${typo.usedTrigram}`)
+const timed = await win.evaluate(async () => {
+  const qs = ['ki', 'kito', 'neon', 'glass gardens', 'mireille', 'zzzq']
+  const out = []
+  for (const q of qs) out.push((await window.resonance.search.query(q)).tookMs)
+  return out
+})
+check('search answers in < 30 ms', Math.max(...timed) < 30, timed.join(' / ') + ' ms')
+await go(win, '#/search?q=neon%20coas')
+await win.waitForSelector('[data-testid="search-results"]', { timeout: 5000 }).catch(() => {})
+const topAlbum = await win.getByText('Neon Coast').first().isVisible().catch(() => false)
+check('search page shows the album as top result while typing ("neon coas")', topAlbum)
+await shot(win, '07b-search-prefix')
 await go(win, `#/genre/${lib.genres[0].id}`)
 await shot(win, '08-genre')
 await go(win, '#/settings')
@@ -377,6 +392,148 @@ await app.evaluate(() => globalThis.__resonance.desktop.pressThumbar('Pause'))
 await until(async () => !(await P()).isPlaying, 3000)
 const d2 = await until(async () => { const d = await desktop(); return d.thumbar[1]?.tooltip === 'Play' ? d : null }, 3000)
 check('taskbar "Pause" pauses and the button turns into Play', d2 && !(await P()).isPlaying, d2?.thumbar)
+
+/* ───────── 3b. M3: dynamic colour, Now Playing, visualizer, shortcuts ───────── */
+const colors = () =>
+  win.evaluate(() => {
+    const el = document.documentElement
+    const cs = getComputedStyle(el)
+    const parse = (c) => {
+      const m = /^#([0-9a-f]{6})$/i.exec(c) ?? null
+      if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16))
+      const r = /rgba?\(([^)]+)\)/.exec(c)
+      return r ? r[1].split(/[ ,/]+/).slice(0, 3).map(Number) : null
+    }
+    const lum = (c) => {
+      const v = parse(c)
+      if (!v) return NaN
+      const [r, g, b] = v.map((x) => (x / 255 <= 0.03928 ? x / 255 / 12.92 : ((x / 255 + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const contrast = (a, b) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+      return Math.round(((x + 0.05) / (y + 0.05)) * 100) / 100
+    }
+    const hero = el.style.getPropertyValue('--np-hero')
+    const accent = el.style.getPropertyValue('--accent')
+    return {
+      hero,
+      accent,
+      computedHero: cs.getPropertyValue('--np-hero').trim(),
+      heroVsDarkText: hero ? contrast(hero, '#fafafa') : null,
+      heroVsLightText: hero ? contrast(hero, '#111114') : null,
+      accentVsDarkBg: accent ? contrast(accent, '#0f0f12') : null,
+      accentVsLightBg: accent ? contrast(accent, '#ffffff') : null
+    }
+  })
+
+await go(win, `#/album/${glass.id}`)
+await win.locator(`[role="row"][data-track-id="${glassTracks[0].id}"]`).dblclick()
+await until(async () => (await P()).currentId === glassTracks[0].id, 4000)
+await sleep(800)
+const cGlass = await colors()
+check('dynamic colour follows the playing cover (dark theme, WCAG AA)', cGlass.hero && cGlass.heroVsDarkText >= 4.5 && cGlass.accent && cGlass.accentVsDarkBg >= 4.5, cGlass)
+
+// switch to a differently coloured album and watch the colour morph through in-between values
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).dblclick()
+const seen = new Set()
+for (let i = 0; i < 18; i++) {
+  seen.add((await colors()).computedHero)
+  await sleep(50)
+}
+await sleep(400)
+const cNeon = await colors()
+check('colours morph between covers (600 ms transition)', cNeon.hero !== cGlass.hero && seen.size >= 4, { from: cGlass.hero, to: cNeon.hero, distinctSamples: seen.size })
+await shot(win, '20-dynamic-colour-bar')
+
+await win.evaluate(() => window.resonance.settings.set({ theme: 'light' }))
+await sleep(500)
+const cLight = await colors()
+check('light theme recomputes the colours for dark text (WCAG AA)', cLight.heroVsLightText >= 4.5 && (!cLight.accent || cLight.accentVsLightBg >= 4.5), cLight)
+await shot(win, '21-dynamic-colour-light')
+await win.evaluate(() => window.resonance.settings.set({ theme: 'dark' }))
+await win.evaluate(() => window.resonance.settings.set({ ui: { dynamicColor: false } }))
+await sleep(300)
+const cOff = await colors()
+check('turning dynamic colour off restores the theme colours', !cOff.hero && !cOff.accent, cOff)
+await win.evaluate(() => window.resonance.settings.set({ ui: { dynamicColor: true } }))
+
+// full-screen Now Playing: F opens, visualizer runs while playing and stops when paused, Esc closes
+await win.evaluate(() => {
+  window.__longTasks = []
+  new PerformanceObserver((l) => l.getEntries().forEach((e) => window.__longTasks.push(Math.round(e.duration)))).observe({ type: 'longtask' })
+})
+await win.locator('body').click({ position: { x: 700, y: 300 } }).catch(() => {})
+if (!(await P()).isPlaying) await win.keyboard.press('Space')
+await win.keyboard.press('f')
+const npOpen = await win.locator('[data-np]').waitFor({ timeout: 3000 }).then(() => true, () => false)
+await sleep(1200)
+const vis = () => win.evaluate(() => ({ ...window.__resonanceVisualizer, canvas: !!document.querySelector('[data-testid="visualizer"]') }))
+const f0 = (await vis()).frames
+await sleep(600)
+const v1 = await vis()
+check('F opens full-screen Now Playing with a running visualizer (≤ 60 fps)', npOpen && v1.canvas && v1.running && v1.frames - f0 > 15 && v1.frames - f0 <= 40, { open: npOpen, ...v1, framesIn600ms: v1.frames - f0 })
+const npTitle = await win.locator('[data-np] h2').textContent().catch(() => '')
+check('Now Playing shows the playing song', npTitle === neonTracks[0].title, npTitle)
+await shot(win, '22-now-playing')
+const longTasks = await win.evaluate(() => window.__longTasks)
+check('no long tasks while Now Playing opens', longTasks.filter((d) => d > 50).length === 0, longTasks)
+await win.keyboard.press('Space')
+await sleep(1800)
+const v2 = { ...(await vis()), playing: (await P()).isPlaying, npOpen: (await win.locator('[data-np]').count()) === 1 }
+check('Space pauses inside Now Playing; the visualizer stops once the bars settle', v2.npOpen && !v2.playing && v2.canvas && !v2.running, v2)
+await win.keyboard.press('Space')
+const resumed = await until(async () => (await P()).isPlaying, 2000)
+await sleep(500)
+const v3 = await vis()
+check('visualizer starts again on resume', resumed && v3.running, { resumed, ...v3 })
+await win.keyboard.press('Escape')
+const npClosed = await until(async () => (await win.locator('[data-np]').count()) === 0, 2000)
+check('Esc closes Now Playing', npClosed)
+
+await win.getByRole('button', { name: 'Full-screen Now Playing (F)' }).first().click()
+const viaCover = await win.locator('[data-np]').waitFor({ timeout: 3000 }).then(() => true, () => false)
+await win.getByRole('button', { name: 'Close Now Playing' }).click()
+const closedViaButton = await until(async () => (await win.locator('[data-np]').count()) === 0, 2000)
+check('player-bar cover opens Now Playing; the close button closes it', viaCover && closedViaButton)
+
+// reduced motion or the setting turns the visualizer off
+await win.emulateMedia({ reducedMotion: 'reduce' })
+await win.keyboard.press('f')
+await sleep(600)
+const vReduced = await vis()
+await win.keyboard.press('Escape')
+await win.emulateMedia({ reducedMotion: 'no-preference' })
+await win.evaluate(() => window.resonance.settings.set({ ui: { visualizer: false } }))
+await sleep(200)
+await win.keyboard.press('f')
+await sleep(600)
+const vSetting = await vis()
+await win.keyboard.press('Escape')
+await win.evaluate(() => window.resonance.settings.set({ ui: { visualizer: true } }))
+check('visualizer is off with reduced motion and when turned off in settings', !vReduced.canvas && !vSetting.canvas, { reduced: vReduced, setting: vSetting })
+await until(async () => (await win.locator('[data-np]').count()) === 0, 2000)
+
+// shortcuts sheet and the new keys
+await win.keyboard.press('?')
+const sheet = await win.getByRole('dialog', { name: 'Keyboard shortcuts' }).waitFor({ timeout: 2000 }).then(() => true, () => false)
+await sleep(250)
+await shot(win, '23-shortcuts')
+await win.keyboard.press('Escape')
+const sheetClosed = await until(async () => !(await win.getByRole('dialog', { name: 'Keyboard shortcuts' }).isVisible().catch(() => false)), 2000)
+check('? opens the shortcuts sheet; Esc closes it', sheet && sheetClosed)
+const vol0 = await store((s) => s.volume)
+await win.keyboard.press('Control+ArrowDown')
+await win.keyboard.press('Control+ArrowDown')
+const vol1 = await store((s) => s.volume)
+await win.keyboard.press('Control+ArrowUp')
+await win.keyboard.press('Control+ArrowUp')
+await win.keyboard.press('m')
+const muted1 = await store((s) => s.muted)
+await win.keyboard.press('m')
+const muted2 = await store((s) => s.muted)
+check('Ctrl+↑/↓ change volume by 5 %; M toggles mute', Math.abs(vol0 - vol1 - 0.1) < 0.011 && muted1 && !muted2, { vol0, vol1, muted1, muted2 })
 
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)

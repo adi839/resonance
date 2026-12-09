@@ -2,10 +2,11 @@ import { FolderPlus, HardDrive, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import type { ThemeMode } from '@shared/settings'
-import { Button, IconButton, Pill } from '../components/common/controls'
+import { Button, IconButton, Pill, Switch } from '../components/common/controls'
 import { formatRelative } from '../lib/format'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
+import { useUi } from '../stores/ui'
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -14,6 +15,18 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       {hint && <p className="mt-1 text-sm text-muted">{hint}</p>}
       <div className="mt-5">{children}</div>
     </section>
+  )
+}
+
+function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="mt-5 flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-sm font-medium">{label}</div>
+        {hint && <div className="mt-0.5 text-xs text-muted">{hint}</div>}
+      </div>
+      <Switch checked={checked} onChange={onChange} label={label} />
+    </div>
   )
 }
 
@@ -93,6 +106,22 @@ export function SettingsPage() {
               </Pill>
             ))}
           </div>
+        </div>
+        <SwitchRow
+          label={t('settings.dynamicColor')}
+          hint={t('settings.dynamicColorHint')}
+          checked={settings?.ui.dynamicColor ?? true}
+          onChange={(v) => void update({ ui: { dynamicColor: v } })}
+        />
+        <SwitchRow
+          label={t('settings.visualizer')}
+          hint={t('settings.visualizerHint')}
+          checked={settings?.ui.visualizer ?? true}
+          onChange={(v) => void update({ ui: { visualizer: v } })}
+        />
+        <div className="mt-5 flex items-center justify-between gap-4">
+          <span className="text-sm font-medium">{t('shortcuts.title')}</span>
+          <Button onClick={() => useUi.getState().setShortcuts(true)}>{t('shortcuts.show')}</Button>
         </div>
       </Section>
 

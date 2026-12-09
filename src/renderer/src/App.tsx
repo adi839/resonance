@@ -1,13 +1,15 @@
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { Tooltip } from 'radix-ui'
 import { useEffect } from 'react'
 import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet } from 'react-router'
+import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { Toaster } from './components/common/Toaster'
 import { PlayerBar } from './components/layout/PlayerBar'
 import { RightPanel } from './components/layout/RightPanel'
 import { ScrollArea } from './components/layout/ScrollArea'
 import { Sidebar } from './components/layout/Sidebar'
 import { TopBar } from './components/layout/TopBar'
+import { NowPlayingView } from './components/nowplaying/NowPlayingView'
 import { AlbumPage } from './pages/AlbumPage'
 import { ArtistPage } from './pages/ArtistPage'
 import { GenrePage } from './pages/GenrePage'
@@ -17,15 +19,18 @@ import { OnboardingPage } from './pages/OnboardingPage'
 import { SearchPage } from './pages/SearchPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { StatsPage } from './pages/StatsPage'
+import { useDynamicColor } from './lib/dynamicColor'
+import { useThemeMode } from './lib/theme'
 import { usePlayer } from './stores/player'
 import { useSettings } from './stores/settings'
+import { useUi } from './stores/ui'
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
 }
 
-/** App-wide keyboard shortcuts (M2 adds the full set + a shortcuts sheet). */
+/** App-wide keyboard shortcuts (D56, D91); the shortcuts sheet (?) lists them (lib/shortcuts.ts). */
 function useShortcuts(): void {
   const navigate = useNavigate()
   useEffect(() => {
@@ -36,9 +41,35 @@ function useShortcuts(): void {
         return
       }
       if (isTyping(e)) return
-      // keys already handled by a widget (menus, sliders, dialogs) are not shortcuts
-      if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="menu"],[role="dialog"],[role="listbox"]')) return
+      // keys already handled by a widget (menus, sliders, dialogs) are not shortcuts; Now Playing is not such a dialog
+      if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="menu"],[role="dialog"]:not([data-np]),[role="listbox"]')) return
       const p = usePlayer.getState()
+      const ui = useUi.getState()
+      const plain = !e.ctrlKey && !e.altKey && !e.metaKey
+      if (e.key === 'Escape' && ui.nowPlaying) {
+        ui.setNowPlaying(false)
+        return
+      }
+      if (plain && e.key.toLowerCase() === 'f' && !e.shiftKey) {
+        e.preventDefault()
+        ui.setNowPlaying(!ui.nowPlaying)
+        return
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        ui.setShortcuts(true)
+        return
+      }
+      if (plain && !e.shiftKey && e.key.toLowerCase() === 'm') {
+        p.toggleMute()
+        return
+      }
+      if (e.ctrlKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault()
+        const v = p.muted ? 0 : p.volume
+        p.setVolume(Math.max(0, Math.min(1, Math.round((v + (e.key === 'ArrowUp' ? 0.05 : -0.05)) * 100) / 100)))
+        return
+      }
       if (e.code === 'Space') {
         // A button focused by keyboard keeps its own Space behaviour; one that only holds focus
         // because it was clicked (e.g. Next) must not swallow play/pause.
@@ -83,6 +114,8 @@ function Shell() {
   const location = useLocation()
   const onboarded = useSettings((s) => s.settings?.onboarded ?? true)
   useShortcuts()
+  useDynamicColor()
+  const nowPlaying = useUi((s) => s.nowPlaying)
 
   if (!onboarded) {
     return (
@@ -110,6 +143,8 @@ function Shell() {
         <RightPanel />
       </div>
       <PlayerBar />
+      <AnimatePresence>{nowPlaying && <NowPlayingView key="np" />}</AnimatePresence>
+      <ShortcutsSheet />
       <Toaster />
     </div>
   )
@@ -138,7 +173,9 @@ function useTheme(): void {
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: light)')
     const apply = (): void => {
-      document.documentElement.dataset.theme = theme === 'system' ? (mq.matches ? 'light' : 'dark') : theme
+      const mode = theme === 'system' ? (mq.matches ? 'light' : 'dark') : theme
+      document.documentElement.dataset.theme = mode
+      useThemeMode.setState({ mode })
     }
     apply()
     if (theme !== 'system') return

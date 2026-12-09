@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { cn } from '../../lib/util'
+import { heroForTheme } from '../../lib/dynamicColor'
+import { useThemeMode } from '../../lib/theme'
 
 const ScrollCtx = createContext<RefObject<HTMLDivElement | null> | null>(null)
 const ScrolledCtx = createContext(false)
@@ -136,10 +138,12 @@ export function useScrollContainer(): RefObject<HTMLDivElement | null> {
 /** Tint the top of the page (album/artist colour). Cleared when the page unmounts. */
 export function useHero(color: string | undefined | null, height = 420): void {
   const set = useContext(HeroCtx)
+  const mode = useThemeMode((s) => s.mode)
   useEffect(() => {
-    set?.(color ? { color, height } : null)
+    // the header text sits on this colour: keep WCAG AA for the theme's text colour
+    set?.(color ? { color: heroForTheme(color, mode), height } : null)
     return () => set?.(null)
-  }, [set, color, height])
+  }, [set, color, height, mode])
 }
 
 export function useIsScrolled(): boolean {

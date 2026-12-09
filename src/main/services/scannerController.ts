@@ -29,6 +29,11 @@ export class ScannerController extends EventEmitter {
     this.post({ type: 'scan', full })
   }
 
+  /** tracks went missing outside a scan (folder removed): drop them from the search index */
+  reindex(): void {
+    this.post({ type: 'reindex' })
+  }
+
   paths(changed: string[], removed: string[], removedDirs: string[]): void {
     if (!changed.length && !removed.length && !removedDirs.length) return
     this.post({ type: 'paths', changed, removed, removedDirs })

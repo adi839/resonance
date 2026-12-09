@@ -145,3 +145,21 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 | D93 | Layout breakpoints inside the main area use **container queries** (`@container` on `<main>`) | With the right panel open, viewport breakpoints squeezed the Home quick-pick tiles to one letter per title. |
 | D94 | Test hooks: `RESONANCE_TEST_HOOKS` exposes the desktop integration (thumbar/tray state, pressing a thumbar button) to Playwright; `window.__resonanceDebug.store` exposes the player store | Lets the smoke test check Windows integration and set up states the UI can't reach (e.g. queueing an unplayable file). Renderer-only, no extra privileges. |
 | D95 | **No multi-select** in track lists yet: menus act on one row (album/artist menus act on all their tracks) | Multi-select arrives with playlists and drag-and-drop in M7. |
+
+## Made during M3
+| # | Decision | Why |
+|---|---|---|
+| D96 | **Dynamic colour** comes from the *playing* album's cover palette and tints the player bar, the Now Playing backdrop and the accent (`--np-hero`, `--np-hero-2`, `--accent`, `--accent-fg`, 600 ms morph). Setting "Colours from album art", default on | Brief: colour follows what is playing; page headers keep their own album's colour so browsing still looks right. |
+| D97 | Contrast rule: move a cover colour **in lightness only**, as little as needed: hero ≥ 4.5:1 and hero-2 ≥ 7:1 against the theme text, accent ≥ 4.5:1 on the page background, accent text black or white. Covers greyer than HSL saturation 0.28 keep the theme accent | WCAG AA everywhere without losing the cover's hue; grey accents look broken. |
+| D98 | Page-header tints are also adjusted for the current theme's text colour | In the light theme the dark album colours sat under dark text. |
+| D99 | Full-screen Now Playing is an **overlay inside the window** (F, the player-bar cover, or the ⤢ button; Esc / F / chevron close it), not OS full screen. Focus moves to the view itself, so Space keeps playing/pausing. Lyrics beside the cover arrive with M5 | Keeps the window chrome and tray behaviour; a focused close button swallowed Space (found by the smoke test). |
+| D100 | Visualizer: 64 log-spaced bars (40 Hz–16 kHz), peak per band, ≤ 60 fps, accent colour, stops once the bars settle after a pause. Battery state from `navigator.getBattery()` in the renderer; the blurred-cover drift follows the same on/off rule | Subtle and cheap; on a 240 Hz display the uncapped loop drew 4× as often. |
+| D101 | Search re-rank uses an **own fuzzy scorer** (prefix / substring / OSA distance) instead of uFuzzy | FTS has already narrowed the candidates to a few hundred, so a small deterministic scorer is enough; no dependency, fully unit-tested. |
+| D102 | FTS candidates are taken **per kind**: title matches ranked by bm25, plus any-column matches in rowid order; trigram fallback below 10 candidates | One overall limit returned zero songs for words many albums share; ranking every match cost ~30 ms at 20k. Now ≤ 15 ms. |
+| D103 | The scanner worker keeps the search index current (per chunk; one rebuild when a scan rewrites ≥ 2,000 existing tracks; FTS `optimize` after ≥ 500 row writes); a `search.version` kv row forces a rebuild when the index format changes | Never on the UI thread; chunked writes fragmented the index and made queries 3–4× slower until merged. |
+| D104 | `search.query` runs synchronously in **main** | ≤ 15 ms at 20k tracks (measured), cheaper than a worker hop. Revisit if lyrics (M5) make it slower. |
+| D105 | Search keeps the previous results on screen while the next answer is on its way; the skeleton and dimming appear only after 150 ms | Answers take ~1 ms on typical libraries; anything shown sooner would flicker on every keystroke. |
+| D106 | New shortcuts: **F** Now Playing, **?** shortcuts sheet, **M** mute, **Ctrl+↑/↓** volume ±5 %, **Esc** closes overlays. **L** (like) waits for Liked Songs | Completes D56 except features that don't exist yet. |
+| D107 | Reduced motion also forces `animation-iteration-count: 1` | With only the duration shortened, infinite animations (skeleton shimmer, cover drift) flicker through their keyframes. |
+| D108 | Test hook `window.__resonanceVisualizer` (frame counter, running flag), renderer-only | Lets the smoke test check that the visualizer runs, stops on pause and stays off with reduced motion. |
+

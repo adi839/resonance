@@ -4,6 +4,8 @@ import type { LibraryDelta, ScanProgress } from '@shared/types'
 export type ScanJob =
   | { type: 'scan'; full: boolean }
   | { type: 'paths'; changed: string[]; removed: string[]; removedDirs: string[] }
+  /** bring the search index in line after tracks went missing outside a scan (a folder was removed) */
+  | { type: 'reindex' }
 
 /** scanner worker → main */
 export type ScanMessage =

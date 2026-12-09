@@ -161,3 +161,24 @@ export interface PlayerSnapshot {
   canPrev: boolean
   canNext: boolean
 }
+
+export type SearchKind = 'track' | 'album' | 'artist' | 'genre'
+
+export interface SearchHit {
+  kind: SearchKind
+  id: number
+  /** 0–1 match quality */
+  score: number
+}
+
+export interface SearchResults {
+  query: string
+  top: SearchHit | null
+  tracks: SearchHit[]
+  albums: SearchHit[]
+  artists: SearchHit[]
+  genres: SearchHit[]
+  tookMs: number
+  /** the typo/substring index was consulted */
+  usedTrigram: boolean
+}

@@ -7,6 +7,7 @@ import { broadcast, registerIpc } from './ipc/router'
 import { appPaths } from './paths'
 import { registerProtocol, registerSchemePrivileges } from './protocol'
 import { FolderService } from './services/folders'
+import { SearchService } from './services/search'
 import { ScannerController } from './services/scannerController'
 import { SettingsService } from './services/settings'
 import { LibraryWatcher } from './services/watcher'
@@ -58,6 +59,7 @@ if (!app.requestSingleInstanceLock()) {
     const repo = new LibraryRepo(db)
     const settings = new SettingsService(db)
     const folders = new FolderService(db)
+    const search = new SearchService(db)
     scanner = new ScannerController(scannerWorkerPath, { dbPath: paths.db, coversDir: paths.covers })
     watcher = new LibraryWatcher(scanner)
 
@@ -72,7 +74,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, settings, scanner, watcher, playerState, desktop })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop })
 
     scanner.on('progress', (p) => {
       broadcast('library:scanProgress', p)

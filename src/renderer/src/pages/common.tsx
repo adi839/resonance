@@ -36,6 +36,40 @@ export function HeaderSkeleton() {
   )
 }
 
+/** Track-row placeholders (songs list, search results). Widths vary so it doesn't look like a barcode. */
+export function ListSkeleton({ rows = 12, className }: { rows?: number; className?: string }) {
+  return (
+    <div className={className ?? 'px-4 md:px-6'} aria-busy>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex h-14 items-center gap-3 px-4">
+          <div className="skeleton h-10 w-10 shrink-0 rounded-[4px]" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <div className="skeleton h-3.5 rounded" style={{ width: `${38 + ((i * 37) % 30)}%` }} />
+            <div className="skeleton h-3 rounded" style={{ width: `${18 + ((i * 53) % 18)}%` }} />
+          </div>
+          <div className="skeleton hidden h-3 w-10 rounded sm:block" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Search page placeholder: top result card + a few rows. */
+export function SearchSkeleton() {
+  return (
+    <div className="delayed-in grid gap-6 px-8 @[900px]:grid-cols-[minmax(320px,2fr)_3fr]" aria-busy data-testid="search-skeleton">
+      <div>
+        <div className="skeleton mb-3 h-6 w-32 rounded" />
+        <div className="skeleton h-[220px] rounded-xl" />
+      </div>
+      <div>
+        <div className="skeleton mb-3 h-6 w-24 rounded" />
+        <ListSkeleton rows={4} className="-mx-4" />
+      </div>
+    </div>
+  )
+}
+
 export function GridSkeleton({ count = 10 }: { count?: number }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1 px-4 md:px-6" aria-busy>

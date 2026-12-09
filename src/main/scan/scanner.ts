@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import type { ScanProgress } from '@shared/types'
 import type { DB } from '../db/connection'
+import { SearchIndexWriter } from '../db/searchIndex'
 import { CoverStore } from './covers'
 import { readTrack } from './metadata'
 import { IDLE_PROGRESS, type ScanJob, type ScanMessage } from './messages'
@@ -12,6 +13,11 @@ type Job = FileEntry & { folderId: number }
 
 const CHUNK = 48
 const PARSE_CONCURRENCY = 8
+/**
+ * A scan that rewrites at least this many already-indexed tracks rebuilds the search index once at the end
+ * (≈0.2 s for 20k) instead of re-syncing track by track (≈0.6 s for 20k). New tracks are still indexed per chunk.
+ */
+const SEARCH_REBUILD_AT = 2000
 
 /**
  * Runs inside the scanner worker thread. Processes jobs one at a time:
@@ -23,6 +29,9 @@ export class Scanner {
   private running = false
   private writer: LibraryWriter
   private covers: CoverStore
+  private search: SearchIndexWriter
+  /** this scan defers updated tracks to one index rebuild at the end */
+  private rebuildSearch = false
   private progress: ScanProgress = { ...IDLE_PROGRESS }
 
   constructor(
@@ -32,6 +41,17 @@ export class Scanner {
   ) {
     this.writer = new LibraryWriter(db)
     this.covers = new CoverStore(db, coversDir, (m) => this.log('warn', m))
+    this.search = new SearchIndexWriter(db)
+  }
+
+  /** Build the search index if it is missing or its format changed (first M3 start, or after an upgrade). */
+  ensureSearchIndex(): void {
+    try {
+      const t = performance.now()
+      if (this.search.ensureCurrent()) this.log('info', `search index rebuilt in ${Math.round(performance.now() - t)} ms`)
+    } catch (e) {
+      this.log('error', `search index rebuild failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
 
   enqueue(job: ScanJob): void {
@@ -53,9 +73,19 @@ export class Scanner {
       while ((job = this.queue.shift())) {
         try {
           if (job.type === 'scan') await this.fullScan(job.full)
-          else await this.applyPaths(job.changed, job.removed, job.removedDirs)
+          else if (job.type === 'paths') await this.applyPaths(job.changed, job.removed, job.removedDirs)
+          else this.reindex()
         } catch (e) {
           this.log('error', `scan job failed: ${e instanceof Error ? e.stack : String(e)}`)
+          // a failed scan may have deferred index updates: rebuild so search doesn't keep stale text
+          if (this.rebuildSearch) {
+            this.rebuildSearch = false
+            try {
+              this.search.rebuildAll()
+            } catch (err) {
+              this.log('error', `search index rebuild failed: ${String(err)}`)
+            }
+          }
           this.setProgress({ running: false, phase: 'idle', finishedAt: Date.now(), error: String(e) })
         }
       }
@@ -108,9 +138,11 @@ export class Scanner {
       else if (e.folder_id !== f.folderId) rehome.push({ id: e.id, folderId: f.folderId })
     }
 
+    this.rebuildSearch = toParse.filter((f) => existing.has(f.path)).length >= SEARCH_REBUILD_AT
     this.db.transaction(() => {
       this.writer.markMissing(gone, now)
       for (const r of rehome) this.writer.setFolder(r.id, r.folderId)
+      this.search.syncTracks(gone)
     })()
 
     timing.diff = performance.now() - t
@@ -124,7 +156,14 @@ export class Scanner {
       this.writer.finalizeAlbums(touchedAlbums)
       this.writer.refreshArtistImages()
       this.db.prepare('UPDATE folders SET last_scan_at = ? WHERE enabled = 1').run(Date.now())
+      if (!this.rebuildSearch) {
+        this.search.dropMissing()
+        this.search.syncGroups()
+      }
     })()
+    if (this.rebuildSearch) this.search.rebuildAll()
+    else this.search.optimizeIfNeeded()
+    this.rebuildSearch = false
     // keep planner statistics current (cheap; only re-analyzes tables that changed a lot)
     this.db.pragma('optimize')
     timing.finalize = performance.now() - t
@@ -169,6 +208,7 @@ export class Scanner {
         }
       }
       this.writer.markMissing(removedIds, now)
+      this.search.syncTracks(removedIds)
     })()
 
     const jobs: Job[] = []
@@ -193,7 +233,9 @@ export class Scanner {
     this.db.transaction(() => {
       this.writer.finalizeAlbums(touchedAlbums)
       this.writer.refreshArtistImages()
+      if (jobs.length || removedIds.length) this.search.syncGroups()
     })()
+    this.search.optimizeIfNeeded()
     if (stillMissing.length) this.post({ type: 'delta', delta: { added: [], updated: [], removed: stillMissing } })
     if (jobs.length || stillMissing.length) {
       this.setProgress({
@@ -205,6 +247,13 @@ export class Scanner {
         finishedAt: Date.now()
       })
     }
+  }
+
+  private reindex(): void {
+    this.db.transaction(() => {
+      this.search.dropMissing()
+      this.search.syncGroups()
+    })()
   }
 
   private stillMissing(ids: number[]): number[] {
@@ -238,6 +287,8 @@ export class Scanner {
           if (r.kind === 'added') addedIds.push(r.id)
           else updatedIds.push(r.id)
         })
+        this.search.syncTracks(addedIds)
+        if (!this.rebuildSearch) this.search.syncTracks(updatedIds)
       })()
       timing.write += performance.now() - t
       added += addedIds.length

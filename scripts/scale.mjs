@@ -97,6 +97,29 @@ for (;;) {
 }
 const rescanMs = re.finishedAt - re.startedAt
 
+// M3 search at full scale: round-trip timings through IPC, then typing on the search page
+const measureSearch = () => win.evaluate(async () => {
+  const queries = ['a', 'th', 'bulk', 'bulk album 12', 'track 1', 'bulk artsit 07', 'zzqx', 'album 0042', 'artist 3 track', 'trak 99', 'mxyzptlk']
+  const server = []
+  const roundTrip = []
+  for (let round = 0; round < 3; round++) {
+    for (const q of queries) {
+      const t = performance.now()
+      const r = await window.resonance.search.query(q)
+      roundTrip.push(performance.now() - t)
+      server.push(r.tookMs)
+    }
+  }
+  // the index survived the forced rescan (deferred rebuild): known names are found, typos too
+  const exact = await window.resonance.search.query('bulk album 0042')
+  const typo = await window.resonance.search.query('bulk artsit 07')
+  const found = { exactAlbums: exact.albums.length, exactTracks: exact.tracks.length, typoArtists: typo.artists.length }
+  const pct = (xs, p) => Math.round([...xs].sort((x, y) => x - y)[Math.floor(xs.length * p)] * 10) / 10
+  return { found, queries: server.length, serverP50: pct(server, 0.5), serverP95: pct(server, 0.95), serverMax: Math.max(...server), roundTripP95: pct(roundTrip, 0.95) }
+})
+await sleep(1000)
+const searchSteady = await measureSearch()
+
 // forced full rescan: every row is rewritten and streamed back to the renderer
 await win.evaluate(() => window.__longTasks.splice(0))
 const prevRe = re.finishedAt
@@ -121,6 +144,17 @@ const reloadMs = await win.evaluate(async () => {
   return Math.round(performance.now() - t)
 })
 
+const searchStats = { steady: searchSteady, afterForcedRescan: await measureSearch() }
+await win.evaluate(() => window.__longTasks.splice(0))
+await win.evaluate(() => (location.hash = '#/search'))
+await sleep(600)
+const input = win.getByRole('textbox', { name: 'Search' }).last()
+await input.click()
+await input.pressSequentially('the night drive', { delay: 60 })
+await sleep(800)
+await win.screenshot({ path: join(outDir, 'search-typing.png') })
+const duringTyping = await win.evaluate(() => window.__longTasks.splice(0))
+
 const mem = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, mb: Math.round(m.memory.workingSetSize / 1024) })))
 await app.close()
 
@@ -137,6 +171,8 @@ const report = {
   forcedRescanMs: full.finishedAt - full.startedAt,
   longTasksDuringForcedRescan: { count: duringFull.length, max: Math.max(0, ...duringFull), all: duringFull },
   fetchAllTracksMs: reloadMs,
+  search: searchStats,
+  longTasksWhileTypingSearch: { count: duringTyping.length, max: Math.max(0, ...duringTyping) },
   memoryMB: mem,
   totalMs: Date.now() - t0
 }
