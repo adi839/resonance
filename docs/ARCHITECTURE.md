@@ -1,6 +1,6 @@
 # Resonance — Architecture
 
-Status: **M0 design, updated as milestones land (M3 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
+Status: **M0 design, updated as milestones land (M4 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
 Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 
 ---
@@ -18,7 +18,7 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 │ typed IPC router (zod-validated)                                                                     │
 │                                                                                                      │
 │   ├─ worker_thread: scanner      (walk, music-metadata, covers via sharp, palettes, own DB conn)     │
-│   └─ worker_thread: recommender  (affinity, NPMI, similarity, k-means, mixes, own DB conn)           │
+│   └─ worker_thread: analytics    (stats + Wrapped since M4; recommender joins in M6; own DB conn)    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
         ▲ IPC (contextBridge, typed)            ▲ IPC                         ▲ IPC
 ┌───────┴──────────── Main renderer ────────┐ ┌─┴──────── Mini renderer ──┐ ┌─┴──── Analysis renderer (hidden) ────┐
@@ -32,7 +32,7 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 Rules:
 - **contextIsolation: true, nodeIntegration: false, sandbox: true** for every renderer. The preload exposes a
   single typed `window.resonance` object built from `contextBridge`.
-- **The UI thread never does heavy work.** Scanning and recommendation run in `worker_threads`; feature
+- **The UI thread never does heavy work.** Scanning, stats and recommendation run in `worker_threads`; feature
   extraction runs in a separate renderer process. The main process only runs short indexed queries
   (target < 5 ms) and never decodes audio or images.
 - **The main renderer owns playback.** Web Audio lives there. It uses `backgroundThrottling: false`
@@ -72,9 +72,23 @@ Rules:
 **Playback**
 1. The renderer engine sets `<audio src="resonance://media/123">`.
 2. Main's protocol handler looks up the path and streams the byte range.
-3. Every track end/skip produces a `PlayEvent` (classified in the renderer by the shared classifier).
-4. The event goes to `history.log` → DB (unless history is paused).
-5. The recommender is nudged and does an incremental update after N events.
+3. The renderer's play tracker (`audio/playTracker.ts`) measures heard time with a `ListenClock` and, when a
+   play ends (natural end, next/prev, picking another song, stop, quit), sends raw facts to `history.log`:
+   track, start/end, ms heard, duration, end reason, context, source. Plays under 1 s are dropped. Nothing is
+   sent while history is paused.
+4. Main classifies the play with the shared classifier (§5.3), finds or starts the session (30 min gap),
+   and inserts the event and the `track_stats` counters in one transaction (µs), then broadcasts
+   `history:changed`.
+5. (M6) The recommender is nudged and does an incremental update after N events.
+
+**Stats and Wrapped** (M4)
+- `stats.overview / periods / wrapped` run in the **analytics worker** (own read connection), so a 100k-event
+  history never costs the main process a frame. Main forwards calls over a small RPC (id, 20 s timeout,
+  restart on exit).
+- The renderer refetches on `history:changed` (debounced) and keeps the previous numbers on screen while the
+  next answer arrives.
+- Wrapped export: the renderer sends the card's rectangle; main does `webContents.capturePage(rect)` and
+  writes a PNG chosen in a save dialog (Pictures by default).
 
 **Lyrics**
 1. The renderer asks `lyrics.get(trackId)`.
@@ -186,6 +200,11 @@ CREATE TABLE play_events (
 CREATE INDEX play_events_time ON play_events(started_at);
 CREATE INDEX play_events_track ON play_events(track_id, started_at);
 CREATE INDEX play_events_session ON play_events(session_id, started_at);
+-- migration 3 (M4): local time of each play, so hour/weekday/day buckets survive time-zone and DST changes
+--   ALTER TABLE play_events ADD COLUMN tz_offset_min INTEGER NOT NULL DEFAULT 0;   -- UTC offset at play time
+--   CREATE INDEX play_events_counted ON play_events(counted, track_id, started_at);
+--   SQL local time: LOCAL = started_at + tz_offset_min*60000; DAY = LOCAL/86400000;
+--   HOUR = (LOCAL % 86400000)/3600000; WEEKDAY = (DAY + 4) % 7  (0 = Sunday)
 
 -- denormalised counters, maintained in the same transaction as each insert
 CREATE TABLE track_stats (
@@ -322,7 +341,9 @@ Index maintenance (`main/db/searchIndex.ts`, runs in the scanner worker): both t
 under the shared rowid; tracks are re-synced per scanner chunk, albums/artists/genres rewritten at the end of
 a scan; scans that rewrite ≥ 2,000 existing tracks rebuild instead (≈0.2 s for 20k); segments are merged
 (`optimize`, ≈80 ms) after ≥ 500 row writes. A `search.version` kv row triggers a rebuild when the index
-format changes. Popularity boost from `track_stats` arrives with M4; lyrics enter the index (M5) only when cached.
+format changes. Since M4, songs get a small popularity boost from `track_stats` (+0.012 per doubling of counted
+plays, at most +0.04): it settles near-ties but never lifts a prefix match above an exact title. Lyrics enter
+the index (M5) only when cached.
 
 ---
 
@@ -352,15 +373,17 @@ interface ResonanceApi {
     onFlush(cb: () => void): Unsubscribe;                            // main is quitting: send the final save
   };
   history: {
-    log(e: PlayEventInput): Promise<void>;
-    recent(limit: number): Promise<RecentItem[]>;
+    log(e: PlayEventInput): Promise<void>;                           // raw facts; main classifies (§5.3)
+    recent(limit: number): Promise<RecentItem[]>;                    // album/artist/genre contexts, else the song's album
     clear(): Promise<void>;
+    onChanged(cb: () => void): Unsubscribe;
   };
-  stats: {
-    top(kind: 'track'|'artist'|'album'|'genre', range: StatsRange, limit: number): Promise<TopItem[]>;
-    overview(range: StatsRange): Promise<StatsOverview>;            // minutes, plays, streaks, heatmap, most skipped, forgotten favorites
-    wrapped(period: { year: number; month?: number }): Promise<WrappedData>;
-    exportImage(rect: Rect, suggestedName: string): Promise<string | null>; // capturePage → save dialog
+  stats: {                                                           // all three run in the analytics worker
+    overview(range: StatsRange): Promise<StatsOverview>;            // minutes, plays, series, heatmap, streaks, top 50 per kind,
+                                                                     // most skipped, forgotten favourites
+    periods(): Promise<WrappedPeriod[]>;                             // years and months that have plays
+    wrapped(period: { year: number; month: number | null }): Promise<WrappedData>;
+    exportImage(rect: ExportRect, suggestedName: string): Promise<string | null>; // capturePage → save dialog
   };
   feedback: {
     setLiked(trackId: number, liked: boolean): Promise<void>;
@@ -482,7 +505,13 @@ Seeded PRNG: `mulberry32`.
 ### 5.3 Play classifier (`shared/core/playClassifier.ts`)
 `classify({ msListened, durationMs, endReason }) → { counted, outcome, earlySkip, pct }`, with
 `threshold = min(30_000, 0.5 × duration)`. `msListened` accumulates real playing time (seeking does not
-add listened time).
+add listened time). Skipped = next/prev/select before the threshold (early skip < 10 s); completed = counted and
+(natural end or ≥ 90 %); stop or quit before the threshold = partial, not a skip. Since M4 it runs in **main**
+(`history.log`), so a buggy or old renderer can't write inconsistent outcomes.
+
+**ListenClock** (`shared/core/listenClock.ts`): adds only forward position progress the wall clock can account
+for (`0 < Δpos ≤ Δwall + 250 ms`), so seeks, stalls and sleep never count; `rebase()` after a seek; `finish()`
+adds a tail of ≤ 300 ms. The renderer samples it every second while playing and on every engine event.
 
 ### 5.4 LRC parser (`shared/core/lrc.ts`)
 `parseLrc(text) → { meta, offsetMs, lines: { timeMs, text, words?: { timeMs, text }[] }[] }`. It handles:
@@ -617,7 +646,14 @@ EQ and the limiter are added in M7.
 
 - **Layout**: CSS grid. Collapsible sidebar (64/280 px), main scroll area, toggleable right panel
   (Queue / Lyrics / Info, 360 px), and a 88 px player bar.
-- **Routing**: React Router (hash history), wrapped in `AnimatePresence` for page transitions.
+- **Routing**: React Router (hash history), wrapped in `AnimatePresence` for page transitions. Pages and
+  overlays that are not on the first screen (Stats, Settings, Onboarding, Now Playing, Wrapped) are separate
+  chunks, preloaded when the app goes idle.
+- **Stats** (M4): custom SVG charts (`components/stats/`): columns for minutes over time, a 7×24 heatmap with
+  a five-step accent ramp and legend, top lists, most skipped, forgotten favourites. Every chart has a
+  hover/keyboard tooltip and a table view. **Wrapped** (`components/wrapped/`) is a full-screen story of 9:16
+  cards (intro collage, minutes, genre, artist, top 5, song, top 5, listening clock, discoveries, summary) that
+  advances every 7 s; each card exports as a PNG.
 - **State** (Zustand stores):
   - `player` (engine state, current, time);
   - `queue` (the shared core reducer);
@@ -701,7 +737,7 @@ resonance/
    │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  playlistImport.ts  lyrics.ts
    │  │             settings.ts  covers.ts  features.ts  wrappedExport.ts
    │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts  spotify.ts  youtube.ts
-   │  └─ workers/  scanner.worker.ts  recommender.worker.ts
+   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats now, recommender in M6)
    ├─ preload/  index.ts  analysis.ts
    └─ renderer/
       ├─ index.html  mini.html  analysis.html
@@ -739,6 +775,9 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
     (junk stripping, version words, ISRC, duration tolerance, thresholds) on a fixture of tricky pairs.
   - fuzzy matching (OSA distance, score order, typo limits), colour contrast (WCAG ratios, lightness search,
     AA in both themes), visualizer bands (log spacing, smoothing) — added in M3.
+  - listen clock (seeks, sleep, throttled timers), history logging (sessions, clamping, classification,
+    paused) and stats (ranges, local-time buckets, artist credit, streaks, forgotten favourites, Wrapped)
+    against the real migrations — added in M4; `BENCH=1` also times stats on 100k events.
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
@@ -766,7 +805,7 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 | M1 | scaffold, DB + migrations, scanner worker, watcher, covers/palette, protocol, library pages, basic engine |
 | M2 | player bar, queue + shuffle core (+tests), repeat, right-panel queue, media keys/SMTC, thumbar, tray, state persistence |
 | M3 | dynamic colour, Now Playing full-screen, visualizer, animations, skeletons, search (FTS5 + trigram + fuzzy), shortcuts sheet |
-| M4 | play classifier (+tests), history/sessions, stats page, Wrapped + export |
+| M4 ✓ | play classifier (+tests), history/sessions, stats page, Wrapped + export; analytics worker; search popularity boost |
 | M5 | LRC parser (+tests), lyrics service (sidecar/embedded/LRCLIB), lyrics view, offset adjuster |
 | M6 | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
 | M7 | playlists + smart playlists + M3U, **playlist import from Spotify / YouTube Music (song lists only, matched to local files; §5.8)**, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |

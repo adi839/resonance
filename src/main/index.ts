@@ -1,9 +1,12 @@
 import { app, BrowserWindow, nativeTheme } from 'electron'
 import { resolve } from 'node:path'
 import scannerWorkerPath from './workers/scanner.worker?modulePath'
+import analyticsWorkerPath from './workers/analytics.worker?modulePath'
 import { openDatabase, type DB } from './db/connection'
 import { LibraryRepo } from './db/libraryRepo'
-import { broadcast, registerIpc } from './ipc/router'
+import { broadcast, registerIpc, testHooks } from './ipc/router'
+import { AnalyticsClient } from './services/analytics'
+import { HistoryService } from './services/history'
 import { appPaths } from './paths'
 import { registerProtocol, registerSchemePrivileges } from './protocol'
 import { FolderService } from './services/folders'
@@ -27,6 +30,7 @@ let scanner: ScannerController | null = null
 let watcher: LibraryWatcher | null = null
 let playerState: PlayerStateService | null = null
 let desktop: DesktopIntegration | null = null
+let analytics: AnalyticsClient | null = null
 
 /**
  * Ask the renderer for its final player state and wait for it (or 800 ms) — once per quit.
@@ -63,6 +67,8 @@ if (!app.requestSingleInstanceLock()) {
     scanner = new ScannerController(scannerWorkerPath, { dbPath: paths.db, coversDir: paths.covers })
     watcher = new LibraryWatcher(scanner)
 
+    const history = new HistoryService(db, () => settings.get().history.paused)
+    analytics = new AnalyticsClient(analyticsWorkerPath, { dbPath: paths.db })
     playerState = new PlayerStateService(db)
     desktop = new DesktopIntegration({
       getWindow: () => mainWindow,
@@ -71,10 +77,10 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
-    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState }
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics })
 
     scanner.on('progress', (p) => {
       broadcast('library:scanProgress', p)
@@ -135,6 +141,7 @@ app.on('before-quit', (e) => {
       desktop?.dispose()
       await watcher?.close()
       await scanner?.stop()
+      await analytics?.stop()
       db?.close()
     } finally {
       app.exit(0)

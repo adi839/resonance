@@ -1,6 +1,7 @@
 import { engine } from '../audio/engine'
 import { useLibrary } from './library'
 import { restoreQueue, usePlayer } from './player'
+import { playTracker } from '../audio/playTracker'
 
 /**
  * Player state between restarts (DECISIONS D34): restored paused once the library is in memory; then the
@@ -65,7 +66,13 @@ export function initPlayerPersistence(): () => void {
     if (usePlayer.getState().isPlaying) save()
   }, POSITION_EVERY_MS)
   offs.push(() => clearInterval(interval))
-  offs.push(api.onFlush(() => save(true)))
+  offs.push(
+    api.onFlush(() => {
+      // log the play in progress first: main handles IPC in order, so it lands before the final save
+      playTracker.end('quit')
+      save(true)
+    })
+  )
 
   return () => offs.forEach((off) => off())
 }

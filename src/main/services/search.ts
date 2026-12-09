@@ -10,6 +10,9 @@ const CANDIDATES: Record<SearchKind, number> = { track: 300, album: 80, artist: 
 const KINDS: SearchKind[] = ['track', 'album', 'artist', 'genre']
 /** Ties in the top result go to artists, then albums: a query that names an artist usually means the artist. */
 const TOP_BIAS: Record<SearchKind, number> = { artist: 0.03, album: 0.015, genre: 0.005, track: 0 }
+/** Songs you play often win near-ties: +0.012 per doubling of counted plays, at most +0.04 (an exact title still beats a prefix). */
+const POPULARITY_STEP = 0.012
+const POPULARITY_MAX = 0.04
 /** Below this many word/prefix hits the trigram index is asked too (ARCHITECTURE §3). */
 const TRIGRAM_BELOW = 10
 
@@ -32,6 +35,7 @@ export class SearchService {
   private any
   private tri
   private byRowid
+  private plays
 
   constructor(db: DB) {
     this.titled = db.prepare(
@@ -44,6 +48,12 @@ export class SearchService {
     )
     this.tri = db.prepare('SELECT rowid, bm25(search_tri) AS r FROM search_tri WHERE search_tri MATCH ? ORDER BY r LIMIT 300')
     this.byRowid = db.prepare('SELECT primary_text AS p, secondary_text AS s FROM search_fts WHERE rowid = ?')
+    this.plays = db.prepare('SELECT play_count AS n FROM track_stats WHERE track_id = ?')
+  }
+
+  private popularity(trackId: number): number {
+    const r = this.plays.get(trackId) as { n: number } | undefined
+    return r && r.n > 0 ? Math.min(POPULARITY_MAX, POPULARITY_STEP * Math.log2(1 + r.n)) : 0
   }
 
   query(raw: string): SearchResults {
@@ -89,8 +99,9 @@ export class SearchService {
       const score = Math.max(direct, c.s ? 0.85 * matchScore(q, `${c.p} ${c.s}`) : 0)
       if (score <= 0) continue
       const { kind, id } = fromRowid(rowid)
+      const boost = kind === 'track' ? this.popularity(id) : 0
       // candidate order (title matches by bm25 first) breaks ties between equal fuzzy scores
-      groups[kind].push({ kind, id, score: score - c.order * 1e-6 })
+      groups[kind].push({ kind, id, score: score + boost - c.order * 1e-6 })
     }
     for (const k of Object.keys(groups) as SearchKind[]) {
       groups[k].sort((a, b) => b.score - a.score)

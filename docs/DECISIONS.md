@@ -10,7 +10,7 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 | D2 | Node tooling: the installed Node 22 / npm 10 | Already on this machine. |
 | D3 | Lists: **TanStack Virtual** (not react-virtuoso) | Headless, works with custom table rows and dnd-kit, tiny. |
 | D4 | UI primitives: **Radix UI** + Tailwind, icons **lucide-react** | Accessible menus, dialogs and sliders out of the box; fully custom styling, no stock-looking widgets. |
-| D5 | Charts: **Recharts** + a custom SVG heatmap | Recharts has no heatmap; a custom grid looks better anyway. |
+| D5 | ~~Charts: **Recharts** + a custom SVG heatmap~~ → superseded by D118 (all custom SVG) | Recharts has no heatmap; a custom grid looks better anyway. |
 | D6 | Drag and drop: **@dnd-kit** | Works with virtualised lists; keyboard-accessible. |
 | D7 | Routing: React Router with **hash history** | Works under `file://` in the packaged app. |
 | D8 | IPC validation: **zod** in main | The renderer is untrusted by design. |
@@ -163,3 +163,25 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 | D107 | Reduced motion also forces `animation-iteration-count: 1` | With only the duration shortened, infinite animations (skeleton shimmer, cover drift) flicker through their keyframes. |
 | D108 | Test hook `window.__resonanceVisualizer` (frame counter, running flag), renderer-only | Lets the smoke test check that the visualizer runs, stops on pause and stays off with reduced motion. |
 
+## Made during M4
+| # | Decision | Why |
+|---|---|---|
+| D109 | Plays are **classified in main**; the renderer sends raw facts (ms heard, duration, end reason, context) | One source of truth for D35; the DB never holds outcomes computed by an older renderer. |
+| D110 | Plays with **< 1 s** heard are not logged; heard time is capped at the wall-clock span + 1 s | Double-clicking through a list would otherwise fill history with zero-length "skips". |
+| D111 | **Stop or quit** before the count threshold is a *partial* play, not a skip | Closing the app mid-song says nothing about the song. |
+| D112 | Each play stores its **UTC offset** (`tz_offset_min`, migration 3); hour, weekday and day buckets use it | Stats stay right after travel or DST changes; no time-zone guessing at query time. |
+| D113 | Stats and Wrapped run in an **analytics worker** (own read connection); history logging stays synchronous in main | Overview took 106 ms at 100k events on the main thread; logging is a µs insert. The M6 recommender joins the same worker. |
+| D114 | Session = plays with gaps ≤ **30 min** | Common convention (Last.fm-style); feeds co-listening in M6. |
+| D115 | Artists are credited **once per track**, primary and featured alike; minutes include skipped plays | "Night Drive (feat. Lumen)" counts for Lumen too; time listened is time listened. |
+| D116 | Top lists rank by counted plays, then minutes; the overview returns the top 50 per kind (UI shows 10, "Show all") | One request per range; no separate `stats.top` channel. |
+| D117 | Forgotten favourites also need **≥ 3 counted plays**; hidden, missing and unplayable songs are excluded; cached per day | A song played once long ago isn't a favourite. |
+| D118 | Charts are **custom SVG** (columns, heatmap) instead of Recharts (supersedes D5 for charts) | Two small chart types; full control over the dataviz rules (tooltips, keyboard, table view) without ~100 KB. |
+| D119 | Heatmap and weekday order start on the **locale's first day of the week** (`Intl.Locale` week info), Monday if unknown | en-US shows Sunday first, Romanian Monday. |
+| D120 | Wrapped advances every **7 s**; Space / button pauses; ←/→ or clicking the left 30 % / right of a card moves; with reduced motion there is no auto-advance and no count-up | Story pacing like the apps people know, without forcing motion on anyone. |
+| D121 | Wrapped export = `capturePage` of the card's rectangle → save dialog in **Pictures**, named "Resonance Wrapped <period> - <card>" | Pixel-identical to what's on screen, no second renderer; nothing is written without the user choosing where. |
+| D122 | Wrapped covers any year or month that has plays; it compares with the previous period only when that period has plays | "+40 % vs 2025" is meaningless against an empty year. |
+| D123 | "Recently played" on Home shows album, artist and genre contexts as themselves, otherwise the song's album (deduped, newest first) | Matches how people think of what they played. |
+| D124 | Search: songs get a popularity boost of +0.012 per doubling of counted plays, capped at +0.04 | Settles near-ties toward songs you play; can't lift a prefix match above an exact title. Costs ~0.3 ms per query. |
+| D125 | Clearing history needs a confirmation dialog (red button, Cancel focused); pausing history is a private session that logs nothing | D51; clearing can't be undone. |
+| D126 | Rarely-first pages (Stats, Settings, Onboarding, Now Playing, Wrapped) are lazy chunks preloaded on idle; the scroll area no longer forces a layout on mount | The "58 ms import task" from M3 was the app's **first render at launch** (first layout + first-time compile), not the import. During a 20k import there are now 0 long tasks; the remaining ~55 ms first frame happens before the window shows. A V8 code cache (custom `app://` scheme) can shave ~15 ms more; revisit with packaging in M7. |
+| D127 | Test hooks: `__resonance.history`, `__resonance.testHooks.exportDir`, `__resonance.db` (main) and `__resonanceDebug.tracker()` (renderer) | Lets the smoke test drive real plays, seed history and check exports without dialogs. |

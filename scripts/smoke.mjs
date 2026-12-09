@@ -5,7 +5,7 @@
  * screenshots every main view, plays/seeks/skips, and exercises the folder watcher.
  * Screenshots and a JSON report land in .test-data/smoke/.
  */
-import { copyFileSync, existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -535,10 +535,139 @@ await win.keyboard.press('m')
 const muted2 = await store((s) => s.muted)
 check('Ctrl+↑/↓ change volume by 5 %; M toggles mute', Math.abs(vol0 - vol1 - 0.1) < 0.011 && muted1 && !muted2, { vol0, vol1, muted1, muted2 })
 
+/* ───────── 3c. M4: listening history, stats, Wrapped ───────── */
+const mainDb = (sql, ...args) => app.evaluate(({}, [q, a]) => globalThis.__resonance.db.prepare(q).all(...a), [sql, args])
+const lastEvent = async () => (await mainDb('SELECT * FROM play_events ORDER BY id DESC LIMIT 1'))[0]
+const eventCount = async () => (await mainDb('SELECT COUNT(*) AS n FROM play_events'))[0].n
+check('earlier playback was logged through the real player', (await eventCount()) > 0, { events: await eventCount(), recent: (await win.evaluate(() => window.__resonanceDebug.tracker())).sent.slice(-3).map((e) => [e.endReason, e.msListened]) })
+
+await win.evaluate(() => window.resonance.history.clear())
+await store((s) => s.setRepeat('off'))
+// an early skip: ~3.5 s heard, with a 5 s seek in the middle that must not count
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).dblclick()
+await until(async () => { const p = await P(); return p.isPlaying && p.currentId === neonTracks[0].id && p.positionMs > 200 }, 5000, 50)
+await sleep(2000)
+await store((s) => s.seekBy(5000))
+await sleep(1500)
+await store((s) => s.next())
+const skipEv = await until(async () => { const e = await lastEvent(); return e && e.track_id === neonTracks[0].id ? e : null }, 3000)
+check('a skip is logged with the time actually heard (seeks excluded)', skipEv && skipEv.end_reason === 'next' && skipEv.outcome === 'skipped' && skipEv.early_skip === 1 && skipEv.counted === 0 && skipEv.ms_listened > 2700 && skipEv.ms_listened < 4600 && skipEv.context_type === 'album' && skipEv.context_id === String(neon.id), skipEv)
+
+// a full play to the natural end (15 s demo): counted and completed
+const demos = lib.tracks.filter((t) => t.album === 'Untitled Demos').sort((a, b) => a.trackNo - b.trackNo)
+await store((s, [ids]) => s.playContext({ type: 'album', id: 'demo', name: 'Demos', trackIds: ids }, 1), demos.map((t) => t.id))
+const fullEv = await until(async () => { const e = await lastEvent(); return e && e.track_id === demos[1].id ? e : null }, 24000, 300)
+check('a song heard to the end is a counted, completed play', fullEv && fullEv.end_reason === 'ended' && fullEv.outcome === 'completed' && fullEv.counted === 1 && fullEv.ms_listened > 13500 && fullEv.ms_listened < 16500, fullEv)
+
+// private session: nothing is logged while history is paused
+await win.evaluate(() => window.resonance.settings.set({ history: { paused: true } }))
+const beforePaused = await eventCount()
+await store((s, [ids]) => s.playContext({ type: 'album', id: String(ids.album), name: 'x', trackIds: ids.t }, 0), { album: neon.id, t: neonTracks.map((t) => t.id) })
+await sleep(1800)
+await store((s) => s.next())
+await sleep(700)
+check('pause history (private session) logs nothing', (await eventCount()) === beforePaused, { before: beforePaused, after: await eventCount() })
+await win.evaluate(() => window.resonance.settings.set({ history: { paused: false } }))
+await store((s) => s.pause())
+
+// synthetic history for the stats page: ~4 months of evenings
+const seeded = await app.evaluate(({}, ids) => {
+  const h = globalThis.__resonance.history
+  const now = Date.now()
+  let n = 0
+  for (let day = 120; day >= 1; day--) {
+    if (day % 4 === 0) continue
+    let t = new Date(now - day * 86400000).setHours(20, 15, 0, 0)
+    for (let k = 0; k < 6; k++) {
+      const id = ids[(k * k + day) % ids.length]
+      const skip = k === 5
+      const ms = skip ? 3000 : 28000
+      if (h.log({ trackId: id, startedAt: t, endedAt: t + ms, msListened: ms, durationMs: 30000, endReason: skip ? 'next' : 'ended', contextType: 'album', contextId: null, source: 'user' }, now)) n++
+      t += ms + 1000
+    }
+  }
+  return n
+}, lib.tracks.filter((t) => t.playable && t.durationMs >= 29000).map((t) => t.id).slice(0, 9))
+check('seeded synthetic history through the logging path', seeded > 400, seeded)
+
+await go(win, '#/stats')
+const ov = await win.evaluate(() => window.resonance.stats.overview('4w'))
+await win.getByTestId('stats-minutes').waitFor({ timeout: 5000 })
+const shownMinutes = (await win.getByTestId('stats-minutes').textContent()).replace(/\D/g, '')
+const bars = await win.locator('[data-testid="listening-chart"] svg path').count()
+const cells = await win.locator('[data-testid="heatmap"] rect').count()
+const topTitle = lib.tracks.find((t) => t.id === ov.top.tracks[0]?.id)?.title
+const listText = await win.getByTestId('top-lists').textContent()
+check('stats page shows the overview (minutes, chart, heatmap, top songs)', shownMinutes === String(Math.round(ov.totalMs / 60000)) && bars >= 15 && cells === 168 && !!topTitle && listText.includes(topTitle), { shownMinutes, expected: Math.round(ov.totalMs / 60000), bars, cells, topTitle, took: ov.tookMs })
+await shot(win, '24-stats')
+await win.getByRole('button', { name: 'All time' }).click()
+const allOv = await win.evaluate(() => window.resonance.stats.overview('all'))
+const allShown = await until(async () => ((await win.getByTestId('stats-minutes').textContent()).replace(/\D/g, '') === String(Math.round(allOv.totalMs / 60000)) ? true : null), 3000)
+check('switching to "All time" updates the numbers', allShown && allOv.totalMs > ov.totalMs && allOv.seriesUnit === 'month', { all: allOv.totalMs, w4: ov.totalMs })
+await win.locator('[data-testid="listening-chart"]').focus()
+await win.keyboard.press('ArrowLeft')
+const tip = await win.locator('[data-testid="listening-chart"] [role="status"]').textContent().catch(() => null)
+check('chart tooltip from the keyboard', !!tip && /min/.test(tip), tip)
+await win.mouse.move(900, 500)
+await win.mouse.wheel(0, 3000)
+await sleep(500)
+await shot(win, '25-stats-lower')
+
+// Wrapped for this year: story, pause, next card, image export, close
+const year = new Date().getFullYear()
+await win.getByRole('button', { name: `Open Wrapped for ${year}` }).click()
+const wcard = win.getByTestId('wrapped-card')
+const opened = await until(async () => ((await wcard.getAttribute('data-card').catch(() => null)) === 'intro' ? true : null), 5000)
+await win.keyboard.press('Space')
+await sleep(300)
+await win.keyboard.press('ArrowRight')
+await sleep(2000)
+const wd = await win.evaluate((y) => window.resonance.stats.wrapped({ year: y, month: null }), year)
+const wMinutes = (await win.getByTestId('wrapped-minutes').textContent().catch(() => '')).replace(/\D/g, '')
+check('Wrapped opens on the intro and steps to the minutes card', opened && (await wcard.getAttribute('data-card')) === 'minutes' && wMinutes === String(Math.round(wd.totalMs / 60000)), { wMinutes, expected: Math.round(wd.totalMs / 60000), took: wd.tookMs })
+await shot(win, '26-wrapped')
+const pausedStill = await wcard.getAttribute('data-card')
+await sleep(1500)
+check('Space pauses the story', (await wcard.getAttribute('data-card')) === pausedStill)
+const exportDir = join(outDir, 'export')
+mkdirSync(exportDir, { recursive: true })
+await app.evaluate(({}, d) => (globalThis.__resonance.testHooks.exportDir = d), exportDir)
+await win.getByTestId('wrapped-export').click()
+const exported = await until(() => { const f = readdirSync(exportDir).filter((x) => x.endsWith('.png')); return f.length ? f : null }, 6000)
+const cardBox = await wcard.boundingBox()
+const png = exported ? readFileSync(join(exportDir, exported[0])) : null
+const pngW = png ? png.readUInt32BE(16) : 0
+const pngH = png ? png.readUInt32BE(20) : 0
+check('a Wrapped card exports as a PNG of the card', exported && Math.abs(pngW / pngH - cardBox.width / cardBox.height) < 0.02 && pngW >= Math.floor(cardBox.width) - 1, { exported, pngW, pngH, card: [Math.round(cardBox.width), Math.round(cardBox.height)] })
+await win.keyboard.press('Escape')
+check('Esc closes Wrapped', await until(async () => ((await wcard.count()) === 0 ? true : null), 2000))
+await sleep(3500) // let the "Image saved" toast go before the next screenshots
+
+// Home: recently played
+await go(win, '#/')
+const recentShelf = await win.getByRole('heading', { name: 'Recently played' }).isVisible().catch(() => false)
+check('Home shows "Recently played"', recentShelf)
+await shot(win, '27-home-recent')
+
+// clear history from Settings (confirmation dialog)
+await go(win, '#/settings')
+await win.getByRole('button', { name: 'Clear history' }).click()
+const confirmDlg = win.getByRole('alertdialog', { name: 'Clear your listening history?' })
+const asked = await confirmDlg.waitFor({ timeout: 2000 }).then(() => true, () => false)
+await sleep(350) // let the dialog finish fading in
+await shot(win, '28-clear-history')
+await confirmDlg.getByRole('button', { name: 'Clear history' }).click()
+const clearedAll = await until(async () => ((await eventCount()) === 0 ? true : null), 3000)
+await go(win, '#/stats')
+const emptyStats = await win.getByText('Your stats start here').isVisible().catch(() => false)
+check('Clear history asks first, then empties history and stats', asked && clearedAll && emptyStats, { asked, clearedAll, emptyStats })
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
 await until(async () => (await P()).isPlaying, 4000)
+await sleep(1500) // heard long enough to be logged when the app quits
 await win.getByRole('button', { name: 'Enable shuffle' }).click()
 await store((s, [id]) => s.addToQueue([id]), neonTracks[3].id)
 await store((s) => s.seek(12000))
@@ -568,6 +697,8 @@ await Promise.race([closed, sleep(10000)])
   check('restores the queue, shuffle order and settings', r.shuffle && r.order.join() === savedState.order.join() && r.cursor === savedState.cursor && r.priority.join() === savedState.priority.join() && r.history.length === savedState.history.length, { order: [savedState.order, r.order], priority: [savedState.priority, r.priority] })
   void restored
   await shot(win2, '15-restored')
+  const quitEv = await app2.evaluate(() => globalThis.__resonance.db.prepare('SELECT * FROM play_events ORDER BY id DESC LIMIT 1').get())
+  check('the song playing at quit is logged before the app closes', quitEv && quitEv.end_reason === 'quit' && quitEv.track_id === savedState.currentId && quitEv.ms_listened >= 1000, quitEv)
 
   // close to tray: the window hides, the app keeps running
   await win2.evaluate(() => window.resonance.settings.set({ ui: { closeToTray: true } }))

@@ -257,6 +257,31 @@ body {
   animation: fade-in 200ms ease-out 150ms both;
 }
 
+/* Stats: columns grow from the baseline on first render */
+.bar-grow {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: bar-grow 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+/* Wrapped: the current card's progress bar fills over the card's duration */
+.wrapped-progress {
+  width: 0;
+  animation-name: wrapped-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes wrapped-progress {
+  to {
+    width: 100%;
+  }
+}
+
 /* Radix dialogs */
 .dialog-overlay[data-state='open'] {
   animation: fade-in 160ms ease-out;

@@ -191,5 +191,15 @@ CREATE VIRTUAL TABLE search_tri USING fts5(
 DROP INDEX IF EXISTS tracks_move;
 CREATE INDEX tracks_move ON tracks(size, duration_ms) WHERE missing = 1;
 `
+  },
+  {
+    version: 3,
+    name: 'play event local time',
+    // The UTC offset (minutes) at the moment of the play, so stats can bucket by the listener's local
+    // day / hour / weekday with plain arithmetic, and a trip abroad keeps the hours it was played at.
+    sql: `
+ALTER TABLE play_events ADD COLUMN tz_offset_min INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX play_events_counted ON play_events(counted, track_id, started_at);
+`
   }
 ]

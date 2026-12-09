@@ -1,6 +1,7 @@
 import type {
   AlbumRow,
   ArtistRow,
+  ExportRect,
   Folder,
   GenreRow,
   LibraryDelta,
@@ -8,9 +9,15 @@ import type {
   PlayerCommand,
   PlayerSave,
   PlayerSnapshot,
+  PlayEventInput,
+  RecentItem,
   ScanProgress,
   SearchResults,
-  TracksPage
+  StatsOverview,
+  StatsRange,
+  TracksPage,
+  WrappedData,
+  WrappedPeriod
 } from '../types'
 import type { DeepPartial, Settings } from '../settings'
 
@@ -34,6 +41,13 @@ export interface InvokeContract {
   'player:loadState': [[], PersistedPlayerState | null]
   'player:saveState': [[state: PlayerSave], void]
   'player:broadcast': [[snapshot: PlayerSnapshot], void]
+  'history:log': [[event: PlayEventInput], void]
+  'history:recent': [[limit: number], RecentItem[]]
+  'history:clear': [[], void]
+  'stats:overview': [[range: StatsRange], StatsOverview]
+  'stats:periods': [[], WrappedPeriod[]]
+  'stats:wrapped': [[period: { year: number; month: number | null }], WrappedData]
+  'stats:exportImage': [[rect: ExportRect, suggestedName: string], string | null]
   'app:version': [[], string]
   'app:showInFolder': [[trackId: number], void]
 }
@@ -46,6 +60,8 @@ export interface EventContract {
   'player:command': PlayerCommand
   /** main is about to quit: send the final player state now */
   'player:flush': null
+  /** a play was logged or the history was cleared */
+  'history:changed': null
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -86,6 +102,19 @@ export interface ResonanceApi {
     broadcast(s: PlayerSnapshot): Promise<void>
     onCommand(cb: (c: PlayerCommand) => void): Unsubscribe
     onFlush(cb: () => void): Unsubscribe
+  }
+  history: {
+    log(e: PlayEventInput): Promise<void>
+    recent(limit: number): Promise<RecentItem[]>
+    clear(): Promise<void>
+    onChanged(cb: () => void): Unsubscribe
+  }
+  stats: {
+    overview(range: StatsRange): Promise<StatsOverview>
+    periods(): Promise<WrappedPeriod[]>
+    wrapped(period: { year: number; month: number | null }): Promise<WrappedData>
+    /** capture part of the window as a PNG and offer to save it; resolves to the saved path or null */
+    exportImage(rect: ExportRect, suggestedName: string): Promise<string | null>
   }
   app: {
     version(): Promise<string>

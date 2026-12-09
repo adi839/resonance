@@ -7,6 +7,8 @@ import { formatRelative } from '../lib/format'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
+import { ConfirmDialog } from '../components/common/ConfirmDialog'
+import { toast } from '../stores/toast'
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -27,6 +29,38 @@ function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: s
       </div>
       <Switch checked={checked} onChange={onChange} label={label} />
     </div>
+  )
+}
+
+function HistorySection() {
+  const paused = useSettings((s) => s.settings?.history.paused ?? false)
+  const [confirm, setConfirm] = useState(false)
+  return (
+    <Section title={t('settings.history')} hint={t('settings.historyHint')}>
+      <SwitchRow
+        label={t('settings.pauseHistory')}
+        hint={t('settings.pauseHistoryHint')}
+        checked={paused}
+        onChange={(v) => void useSettings.getState().update({ history: { paused: v } })}
+      />
+      <div className="mt-5 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{t('settings.clearHistory')}</div>
+          <div className="mt-0.5 text-xs text-muted">{t('settings.clearHistoryHint')}</div>
+        </div>
+        <Button onClick={() => setConfirm(true)}>{t('settings.clear')}</Button>
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t('settings.clearConfirmTitle')}
+        description={t('settings.clearConfirmBody')}
+        confirmLabel={t('settings.clear')}
+        onConfirm={() => {
+          void window.resonance.history.clear().then(() => toast(t('settings.cleared')))
+        }}
+      />
+    </Section>
   )
 }
 
@@ -124,6 +158,8 @@ export function SettingsPage() {
           <Button onClick={() => useUi.getState().setShortcuts(true)}>{t('shortcuts.show')}</Button>
         </div>
       </Section>
+
+      <HistorySection />
 
       <Section title={t('settings.about')}>
         <p className="text-sm text-muted">

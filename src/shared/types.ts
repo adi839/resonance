@@ -182,3 +182,116 @@ export interface SearchResults {
   /** the typo/substring index was consulted */
   usedTrigram: boolean
 }
+
+/* ───────── History & stats (M4) ───────── */
+
+export type EndReason = import('./core/playClassifier').EndReason
+export type PlaySource = 'user' | 'autoplay' | 'smart_shuffle' | 'radio' | 'mix'
+
+/** What the renderer reports when a play ends. Main classifies it (shared/core/playClassifier.ts). */
+export interface PlayEventInput {
+  trackId: number
+  /** ms epoch: when audio first played / was last heard */
+  startedAt: number
+  endedAt: number
+  /** time actually heard (shared/core/listenClock.ts) */
+  msListened: number
+  /** the engine's duration; 0 = unknown (main falls back to the tags) */
+  durationMs: number
+  endReason: EndReason
+  contextType: ContextType | null
+  contextId: string | null
+  source: PlaySource
+}
+
+/** A card in Home's "Recently played": the context something was played from (or the track's album). */
+export interface RecentItem {
+  kind: 'album' | 'artist' | 'genre' | 'track'
+  id: number
+  /** the last track played from it */
+  trackId: number
+  playedAt: number
+}
+
+export type StatsRange = '4w' | '6m' | 'all'
+
+/** One row of a top list; `id` is a track, artist, album or genre id. */
+export interface TopEntry {
+  id: number
+  /** counted plays */
+  plays: number
+  /** time listened, ms */
+  ms: number
+}
+
+export interface StatsOverview {
+  range: StatsRange
+  /** window start (null = all time) and end, ms epoch */
+  from: number | null
+  to: number
+  totalMs: number
+  plays: number
+  skips: number
+  tracks: number
+  artists: number
+  /** ms listened by local weekday (0 = Sunday) × hour, by start time */
+  heatmap: number[][]
+  /** listening over time: one bucket per local day (4w), week (6m) or month (all); `start` = 'YYYY-MM-DD' */
+  series: { start: string; ms: number }[]
+  seriesUnit: 'day' | 'week' | 'month'
+  /** consecutive local days with a counted play (D37); current = ending today or yesterday */
+  streak: { current: number; longest: number; longestEnd: string | null }
+  top: { tracks: TopEntry[]; artists: TopEntry[]; albums: TopEntry[]; genres: TopEntry[] }
+  mostSkipped: { id: number; skips: number; plays: number }[]
+  /** top 10 % all-time affinity, not played for 60+ days (D38) */
+  forgotten: { id: number; plays: number; lastPlayedAt: number }[]
+  /** all time: first event, and counted plays (cold start below 20, D41) */
+  firstPlayedAt: number | null
+  totalCountedAllTime: number
+  tookMs: number
+}
+
+/** A year with listening history, and the months (1–12) of it that have some. */
+export interface WrappedPeriod {
+  year: number
+  months: number[]
+}
+
+export interface WrappedData {
+  year: number
+  /** 1–12, or null for the whole year */
+  month: number | null
+  from: number
+  to: number
+  totalMs: number
+  plays: number
+  tracks: number
+  artists: number
+  albums: number
+  /** heard for the first time ever in this period */
+  newTracks: number
+  newArtists: number
+  topTracks: TopEntry[]
+  topArtists: TopEntry[]
+  topAlbums: TopEntry[]
+  topGenres: TopEntry[]
+  /** ms listened by local hour of day */
+  hours: number[]
+  /** local date 'YYYY-MM-DD' */
+  busiestDay: { date: string; ms: number } | null
+  longestStreak: number
+  /** whole-year Wrapped: the month with the most listening (1–12) */
+  topMonth: { month: number; ms: number } | null
+  /** the first track played in the period */
+  firstTrack: { id: number; at: number } | null
+  /** total of the previous period of the same length (null = no history then) */
+  previousMs: number | null
+  tookMs: number
+}
+
+export interface ExportRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}

@@ -48,3 +48,31 @@ export const playerSnapshotSchema = z.object({
   canPrev: z.boolean(),
   canNext: z.boolean()
 })
+
+const epoch = int.min(0).max(8_640_000_000_000)
+
+export const playEventSchema = z.object({
+  trackId: id,
+  startedAt: epoch,
+  endedAt: epoch,
+  msListened: z.number().min(0).max(1e9),
+  durationMs: z.number().min(0).max(1e9),
+  endReason: z.enum(['ended', 'next', 'prev', 'select', 'stop', 'quit']),
+  contextType: contextType.nullable(),
+  contextId: z.string().max(500).nullable(),
+  source: z.enum(['user', 'autoplay', 'smart_shuffle', 'radio', 'mix'])
+})
+
+export const statsRangeSchema = z.enum(['4w', '6m', 'all'])
+
+export const wrappedPeriodSchema = z.object({
+  year: int.min(1970).max(9999),
+  month: int.min(1).max(12).nullable()
+})
+
+export const exportRectSchema = z.object({
+  x: z.number().min(0).max(20_000),
+  y: z.number().min(0).max(20_000),
+  width: z.number().min(1).max(20_000),
+  height: z.number().min(1).max(20_000)
+})

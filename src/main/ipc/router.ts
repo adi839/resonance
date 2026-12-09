@@ -1,12 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { z } from 'zod'
 import type { EventChannel, EventContract, InvokeArgs, InvokeChannel, InvokeResult } from '@shared/ipc/contract'
 import type { DeepPartial, Settings } from '@shared/settings'
-import type { PlayerSave, PlayerSnapshot } from '@shared/types'
+import type { ExportRect, PlayerSave, PlayerSnapshot, PlayEventInput } from '@shared/types'
 import type { LibraryRepo } from '../db/libraryRepo'
 import type { DesktopIntegration } from '../desktop'
 import type { PlayerStateService } from '../services/playerState'
-import { playerSaveSchema, playerSnapshotSchema } from './schemas'
+import { exportRectSchema, playEventSchema, playerSaveSchema, playerSnapshotSchema, statsRangeSchema, wrappedPeriodSchema } from './schemas'
+import type { AnalyticsClient } from '../services/analytics'
+import type { HistoryService } from '../services/history'
 import type { FolderService } from '../services/folders'
 import type { SearchService } from '../services/search'
 import type { ScannerController } from '../services/scannerController'
@@ -46,12 +50,44 @@ export interface IpcDeps {
   watcher: LibraryWatcher
   playerState: PlayerStateService
   desktop: DesktopIntegration
+  history: HistoryService
+  analytics: AnalyticsClient
 }
 
 const none = z.tuple([])
 const int = z.number().int()
 
-export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop }: IpcDeps): void {
+/** Test hook (scripts/smoke.mjs): when set, image exports go to this folder without a save dialog. */
+export const testHooks: { exportDir: string | null } = { exportDir: null }
+
+/** A safe file name from a suggested title ("Your 2026 · Wrapped" → "Your 2026 - Wrapped"). */
+function fileName(s: string): string {
+  const clean = s.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\s+·\s+/g, ' - ').trim().slice(0, 120)
+  return (clean || 'Resonance') + '.png'
+}
+
+async function exportImage(rect: ExportRect, suggestedName: string): Promise<string | null> {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  if (!win) return null
+  const r = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
+  const image = await win.webContents.capturePage(r)
+  if (image.isEmpty()) return null
+  let target: string | null
+  if (testHooks.exportDir) target = join(testHooks.exportDir, fileName(suggestedName))
+  else {
+    const res = await dialog.showSaveDialog(win, {
+      title: 'Save image',
+      defaultPath: join(app.getPath('pictures'), fileName(suggestedName)),
+      filters: [{ name: 'PNG image', extensions: ['png'] }]
+    })
+    target = res.canceled || !res.filePath ? null : res.filePath
+  }
+  if (!target) return null
+  await writeFile(target, image.toPNG())
+  return target
+}
+
+export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics }: IpcDeps): void {
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -99,6 +135,19 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
   handle('player:loadState', none, () => playerState.load())
   handle('player:saveState', z.tuple([playerSaveSchema]), (state) => playerState.save(state as PlayerSave))
   handle('player:broadcast', z.tuple([playerSnapshotSchema]), (snap) => desktop.update(snap as PlayerSnapshot))
+
+  handle('history:log', z.tuple([playEventSchema]), (e) => {
+    if (history.log(e as PlayEventInput)) broadcast('history:changed', null)
+  })
+  handle('history:recent', z.tuple([int.min(1).max(200)]), (limit) => history.recent(limit))
+  handle('history:clear', none, () => {
+    history.clear()
+    broadcast('history:changed', null)
+  })
+  handle('stats:overview', z.tuple([statsRangeSchema]), (range) => analytics.call('overview', range))
+  handle('stats:periods', none, () => analytics.call('periods'))
+  handle('stats:wrapped', z.tuple([wrappedPeriodSchema]), (p) => analytics.call('wrapped', p))
+  handle('stats:exportImage', z.tuple([exportRectSchema, z.string().max(200)]), (rect, name) => exportImage(rect, name))
 
   handle('app:version', none, () => app.getVersion())
   handle('app:showInFolder', z.tuple([int.min(0)]), (trackId) => {

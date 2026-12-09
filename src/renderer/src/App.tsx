@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { Tooltip } from 'radix-ui'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet } from 'react-router'
 import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { Toaster } from './components/common/Toaster'
@@ -9,21 +9,42 @@ import { RightPanel } from './components/layout/RightPanel'
 import { ScrollArea } from './components/layout/ScrollArea'
 import { Sidebar } from './components/layout/Sidebar'
 import { TopBar } from './components/layout/TopBar'
-import { NowPlayingView } from './components/nowplaying/NowPlayingView'
 import { AlbumPage } from './pages/AlbumPage'
 import { ArtistPage } from './pages/ArtistPage'
 import { GenrePage } from './pages/GenrePage'
 import { HomePage } from './pages/HomePage'
 import { LibraryPage } from './pages/LibraryPage'
-import { OnboardingPage } from './pages/OnboardingPage'
 import { SearchPage } from './pages/SearchPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { StatsPage } from './pages/StatsPage'
 import { useDynamicColor } from './lib/dynamicColor'
 import { useThemeMode } from './lib/theme'
 import { usePlayer } from './stores/player'
 import { useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
+
+/**
+ * Pages and overlays that aren't on the first screen load as their own chunks, which keeps the start-up
+ * script task short (the whole bundle ran as one ~60 ms task before the window showed). They are fetched
+ * as soon as the app is idle, so opening one never waits on disk.
+ */
+const chunks = {
+  stats: () => import('./pages/StatsPage'),
+  settings: () => import('./pages/SettingsPage'),
+  onboarding: () => import('./pages/OnboardingPage'),
+  nowPlaying: () => import('./components/nowplaying/NowPlayingView'),
+  wrapped: () => import('./components/wrapped/WrappedView')
+}
+const StatsPage = lazy(() => chunks.stats().then((m) => ({ default: m.StatsPage })))
+const SettingsPage = lazy(() => chunks.settings().then((m) => ({ default: m.SettingsPage })))
+const OnboardingPage = lazy(() => chunks.onboarding().then((m) => ({ default: m.OnboardingPage })))
+const NowPlayingView = lazy(() => chunks.nowPlaying().then((m) => ({ default: m.NowPlayingView })))
+const WrappedView = lazy(() => chunks.wrapped().then((m) => ({ default: m.WrappedView })))
+
+function usePreloadChunks(): void {
+  useEffect(() => {
+    const id = requestIdleCallback(() => Object.values(chunks).forEach((load) => void load()), { timeout: 3000 })
+    return () => cancelIdleCallback(id)
+  }, [])
+}
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null
@@ -42,7 +63,7 @@ function useShortcuts(): void {
       }
       if (isTyping(e)) return
       // keys already handled by a widget (menus, sliders, dialogs) are not shortcuts; Now Playing is not such a dialog
-      if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="menu"],[role="dialog"]:not([data-np]),[role="listbox"]')) return
+      if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="menu"],[role="dialog"]:not([data-np]),[role="alertdialog"],[role="listbox"]')) return
       const p = usePlayer.getState()
       const ui = useUi.getState()
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey
@@ -115,14 +136,18 @@ function Shell() {
   const onboarded = useSettings((s) => s.settings?.onboarded ?? true)
   useShortcuts()
   useDynamicColor()
+  usePreloadChunks()
   const nowPlaying = useUi((s) => s.nowPlaying)
+  const wrapped = useUi((s) => s.wrapped)
 
   if (!onboarded) {
     return (
       <div className="flex h-full flex-col bg-bg">
         <div className="drag h-11 shrink-0" />
         <div className="min-h-0 flex-1">
-          <OnboardingPage />
+          <Suspense fallback={null}>
+            <OnboardingPage />
+          </Suspense>
         </div>
       </div>
     )
@@ -136,14 +161,27 @@ function Shell() {
         <main className="@container relative min-w-0 flex-1 overflow-hidden rounded-xl bg-elevated">
           <ScrollArea>
             <motion.div key={location.pathname} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}>
-              {outlet}
+              <Suspense fallback={null}>{outlet}</Suspense>
             </motion.div>
           </ScrollArea>
         </main>
         <RightPanel />
       </div>
       <PlayerBar />
-      <AnimatePresence>{nowPlaying && <NowPlayingView key="np" />}</AnimatePresence>
+      <AnimatePresence>
+        {nowPlaying && (
+          <Suspense key="np" fallback={null}>
+            <NowPlayingView />
+          </Suspense>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {wrapped && (
+          <Suspense key={`${wrapped.year}-${wrapped.month}`} fallback={null}>
+            <WrappedView target={wrapped} />
+          </Suspense>
+        )}
+      </AnimatePresence>
       <ShortcutsSheet />
       <Toaster />
     </div>

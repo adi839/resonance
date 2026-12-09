@@ -21,7 +21,14 @@ export function ScrollArea({ children, className, resetOnNavigate = true }: { ch
   const [hero, setHero] = useState<Hero>(null)
   const location = useLocation()
 
+  // back to the top on navigation; not on mount, where it is already there and scrollTo would force the
+  // window's first layout inside React's first render (that made app start-up one 60 ms task)
+  const mounted = useRef(false)
   useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true
+      return
+    }
     if (resetOnNavigate) ref.current?.scrollTo({ top: 0 })
   }, [location.pathname, resetOnNavigate])
 
@@ -65,7 +72,8 @@ export function ScrollArea({ children, className, resetOnNavigate = true }: { ch
     if (el.firstElementChild) ro.observe(el.firstElementChild)
     const mo = new MutationObserver(scheduleUpdate)
     mo.observe(el, { childList: true, subtree: true })
-    update()
+    // next frame, not now: reading scrollHeight here would force layout inside React's commit
+    scheduleUpdate()
 
     // drag the thumb
     let startY = 0

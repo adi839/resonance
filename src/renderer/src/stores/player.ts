@@ -1,7 +1,9 @@
 import { create } from 'zustand'
 import { emptyQueue, peekNext, reduce, type QueueAction, type QueueEnv, type QueueItem, type QueueState, type RepeatMode } from '@shared/core/queue'
 import type { PlayContext, TrackRow } from '@shared/types'
+import type { EndReason } from '@shared/core/playClassifier'
 import { engine } from '../audio/engine'
+import { endReasonFor, initPlayTracker, playTracker } from '../audio/playTracker'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
 
@@ -127,8 +129,11 @@ function syncEngine(before: QueueState, after: QueueState, mode: SyncMode): void
   void engine.load(cur.trackId, { autoplay })
 }
 
-/** Run a queue action. `mode` null = the engine is already where it should be (e.g. after a gapless advance). */
-function apply(action: QueueAction, mode: SyncMode | null): QueueState {
+/**
+ * Run a queue action. `mode` null = the engine is already where it should be (e.g. after a gapless advance).
+ * `reason` = why the current play ends if the track changes (default: from the action).
+ */
+function apply(action: QueueAction, mode: SyncMode | null, reason?: EndReason): QueueState {
   const before = usePlayer.getState().queue
   const after = reduce(before, action, env(before))
   if (after === before) return before
@@ -140,7 +145,9 @@ function apply(action: QueueAction, mode: SyncMode | null): QueueState {
     currentId: cur?.trackId ?? null,
     ...(changedTrack ? { durationMs: trackOf(cur?.trackId)?.durationMs ?? 0, error: null } : {})
   })
+  if (changedTrack) playTracker.transition(after, reason ?? endReasonFor(action))
   if (mode) syncEngine(before, after, mode)
+  if (changedTrack) playTracker.afterSync()
   armNext()
   return after
 }
@@ -169,7 +176,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     playNow(trackId) {
       apply({ type: 'playNext', trackIds: [trackId] }, null)
-      apply({ type: 'next', auto: false }, 'user')
+      apply({ type: 'next', auto: false }, 'user', 'select')
     },
 
     toggle() {
@@ -191,6 +198,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     stop() {
+      playTracker.end('stop')
       wantPlay = false
       engine.pause()
       engine.seek(0)
@@ -205,12 +213,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     seek(ms) {
+      playTracker.beforeSeek()
       engine.seek(ms)
+      playTracker.afterSeek()
     },
 
     seekBy(deltaMs) {
       if (get().currentId == null) return
-      engine.seek(Math.max(0, engine.positionMs + deltaMs))
+      get().seek(Math.max(0, engine.positionMs + deltaMs))
     },
 
     setVolume(v) {
@@ -306,6 +316,7 @@ export function restoreQueue(saved: QueueState, positionMs: number, savedTrackId
   }
   const cur = q.current
   usePlayer.setState({ queue: q, context: q.context, currentId: cur?.trackId ?? null, durationMs: trackOf(cur?.trackId)?.durationMs ?? 0 })
+  playTracker.transition(q, 'stop')
   if (cur && !q.ended) {
     wantPlay = false
     const start = savedTrackId === cur.trackId ? positionMs : 0
@@ -318,6 +329,7 @@ export function restoreQueue(saved: QueueState, positionMs: number, savedTrackId
 export function initPlayer(): () => void {
   const store = usePlayer
   const offs = [
+    initPlayTracker(),
     engine.on('play', () => store.setState({ isPlaying: true, isLoading: false })),
     engine.on('pause', () => store.setState({ isPlaying: false })),
     engine.on('loading', (v) => store.setState({ isLoading: !!v })),
@@ -368,7 +380,12 @@ export function initPlayer(): () => void {
 /** Debug/test hook (read-only snapshot). */
 declare global {
   interface Window {
-    __resonanceDebug?: { player: () => Record<string, unknown>; store: typeof usePlayer; media: () => Record<string, unknown> }
+    __resonanceDebug?: {
+      player: () => Record<string, unknown>
+      store: typeof usePlayer
+      media: () => Record<string, unknown>
+      tracker: () => Record<string, unknown>
+    }
   }
 }
 window.__resonanceDebug = {
@@ -394,6 +411,7 @@ window.__resonanceDebug = {
   },
   // tests drive setups the UI can't reach directly (e.g. queueing an unplayable file)
   store: usePlayer,
+  tracker: () => playTracker.debug(),
   media: () => {
     const m = navigator.mediaSession
     const art = m.metadata?.artwork?.[0]?.src ?? null

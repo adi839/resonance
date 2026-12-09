@@ -50,6 +50,18 @@ const api: ResonanceApi = {
     onCommand: (cb) => on('player:command', cb),
     onFlush: (cb) => on('player:flush', () => cb())
   },
+  history: {
+    log: (e) => invoke('history:log', e),
+    recent: (limit) => invoke('history:recent', limit),
+    clear: () => invoke('history:clear'),
+    onChanged: (cb) => on('history:changed', () => cb())
+  },
+  stats: {
+    overview: (range) => invoke('stats:overview', range),
+    periods: () => invoke('stats:periods'),
+    wrapped: (period) => invoke('stats:wrapped', period),
+    exportImage: (rect, name) => invoke('stats:exportImage', rect, name)
+  },
   app: {
     version: () => invoke('app:version'),
     showInFolder: (trackId) => invoke('app:showInFolder', trackId),

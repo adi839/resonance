@@ -142,4 +142,18 @@ describe('search', () => {
     db.prepare("DELETE FROM kv WHERE key = 'search.version'").run()
     expect(w.ensureCurrent()).toBe(true)
   })
+
+  it('lets often-played songs win near-ties, but not over a clearly better match', () => {
+    const a = track('Echo', 'Oslo Rain', null)
+    const b = track('Echo', 'Lumen', null)
+    const c = track('Echoes', 'Lumen', null)
+    new SearchIndexWriter(db).rebuildAll()
+    const before = search('echo').tracks.map((h) => h.id)
+    expect(new Set(before.slice(0, 2))).toEqual(new Set([a, b]))
+    const second = before[1]
+    db.prepare('INSERT INTO track_stats (track_id, play_count) VALUES (?, 12), (?, 500)').run(second, c)
+    const ids = search('echo').tracks.map((h) => h.id)
+    expect(ids[0]).toBe(second) // equal match, played more
+    expect(ids.indexOf(c)).toBe(2) // a prefix match stays below exact titles, however popular
+  })
 })

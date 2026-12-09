@@ -1,16 +1,60 @@
 import { FolderOpen, Play } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { t } from '@shared/i18n'
-import type { AlbumRow } from '@shared/types'
+import type { AlbumRow, ArtistRow, RecentItem } from '@shared/types'
 import { AlbumCard, albumContext, ArtistCard, Shelf } from '../components/cards/Cards'
 import { Cover } from '../components/Cover'
 import { useHero } from '../components/layout/ScrollArea'
 import { EqBars } from '../components/tracks/EqBars'
 import { useLibrary } from '../stores/library'
 import { usePlayer } from '../stores/player'
+import { useHistoryChanged } from '../lib/stats'
 import { EmptyState, GridSkeleton } from './common'
+
+type RecentCard = { key: string; album: AlbumRow } | { key: string; artist: ArtistRow }
+
+/** Home's "Recently played": the contexts played from most recently (main dedupes them), as cards. */
+function useRecentlyPlayed(limit = 16): RecentCard[] {
+  const [items, setItems] = useState<RecentItem[]>([])
+  const [tick, setTick] = useState(0)
+  useHistoryChanged(() => setTick((n) => n + 1), 800)
+  useEffect(() => {
+    let alive = true
+    window.resonance.history
+      .recent(limit)
+      .then((r) => alive && setItems(r))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [limit, tick])
+  const albumById = useLibrary((s) => s.albumById)
+  const artistById = useLibrary((s) => s.artistById)
+  const trackById = useLibrary((s) => s.trackById)
+  return useMemo(() => {
+    const out: RecentCard[] = []
+    const seen = new Set<string>()
+    const add = (c: RecentCard): void => {
+      if (seen.has(c.key)) return
+      seen.add(c.key)
+      out.push(c)
+    }
+    for (const it of items) {
+      if (it.kind === 'artist') {
+        const a = artistById.get(it.id)
+        if (a) add({ key: `ar${a.id}`, artist: a })
+        continue
+      }
+      // albums as themselves; genres and loose tracks fall back to the album of the last track played
+      const albumId = it.kind === 'album' ? it.id : trackById.get(it.trackId)?.albumId
+      const al = albumId != null ? albumById.get(albumId) : undefined
+      if (al) add({ key: `al${al.id}`, album: al })
+    }
+    return out
+  }, [items, albumById, artistById, trackById])
+}
 
 function greeting(): string {
   const h = new Date().getHours()
@@ -82,6 +126,7 @@ export function HomePage() {
   const recent = useMemo(() => [...albums].sort((a, b) => b.addedAt - a.addedAt || b.id - a.id).slice(0, 16), [albums])
   const quick = useMemo(() => dailyPick(albums, 8), [albums])
   const topArtists = useMemo(() => [...artists].sort((a, b) => b.trackCount - a.trackCount).slice(0, 16), [artists])
+  const played = useRecentlyPlayed()
   useHero('#46327f', 340)
 
   return (
@@ -107,6 +152,12 @@ export function HomePage() {
               <QuickTile key={a.id} album={a} />
             ))}
           </div>
+          <Shelf
+            title={t('library.recentlyPlayed')}
+            items={played}
+            getKey={(c) => c.key}
+            render={(c) => ('album' in c ? <AlbumCard album={c.album} /> : <ArtistCard artist={c.artist} />)}
+          />
           <Shelf title={t('library.recentlyAdded')} items={recent} getKey={(a) => a.id} render={(a) => <AlbumCard album={a} />} />
           <Shelf title={t('library.yourArtists')} items={topArtists} getKey={(a) => a.id} render={(a) => <ArtistCard artist={a} />} />
         </div>

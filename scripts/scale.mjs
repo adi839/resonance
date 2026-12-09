@@ -44,8 +44,24 @@ if (process.env.SCAN_ONLY) {
 }
 await win.evaluate(() => {
   window.__longTasks = []
-  new PerformanceObserver((l) => l.getEntries().forEach((e) => window.__longTasks.push(Math.round(e.duration)))).observe({ type: 'longtask', buffered: true })
+  window.__blocking = []
+  new PerformanceObserver((l) => l.getEntries().forEach((e) => window.__longTasks.push({ at: e.startTime, ms: Math.round(e.duration) }))).observe({ type: 'longtask', buffered: true })
+  // long animation frames say which script blocked (long tasks carry no attribution)
+  new PerformanceObserver((l) =>
+    l.getEntries().forEach((e) => {
+      if (e.blockingDuration < 1) return
+      window.__blocking.push({ at: e.startTime, ms: Math.round(e.duration), scripts: e.scripts.map((s) => `${Math.round(s.duration)}ms ${s.invoker} ${(s.sourceURL || '').split('/').pop()}:${s.sourceCharPosition}`) })
+    })
+  ).observe({ type: 'long-animation-frame', buffered: true })
 })
+/** Long tasks since the last call, split at the first contentful paint: before it is app start-up (the first render), not the scan. */
+const takeLongTasks = () =>
+  win.evaluate(() => {
+    const fcp = performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? 0
+    const all = window.__longTasks.splice(0)
+    const blocking = window.__blocking.splice(0).filter((f) => f.at >= fcp)
+    return { startup: all.filter((t) => t.at < fcp).map((t) => t.ms), after: all.filter((t) => t.at >= fcp).map((t) => t.ms), blocking }
+  })
 
 let scan
 for (;;) {
@@ -54,7 +70,10 @@ for (;;) {
   await sleep(250)
 }
 const scanMs = scan.finishedAt - scan.startedAt
-const duringScan = await win.evaluate(() => window.__longTasks.splice(0))
+const firstTasks = await takeLongTasks()
+const startupTasks = firstTasks.startup
+const duringScan = firstTasks.after
+if (firstTasks.blocking.length) console.log('blocking frames during scan', JSON.stringify(firstTasks.blocking, null, 1))
 
 // time until the songs count is visible in the sidebar
 const tUi = Date.now()
@@ -80,7 +99,7 @@ const scrollStats = await win.evaluate(async () => {
   return { steps: frames.length, p50: Math.round(frames[Math.floor(frames.length / 2)]), p95: Math.round(frames[Math.floor(frames.length * 0.95)]), max: Math.round(frames[frames.length - 1]) }
 })
 await win.screenshot({ path: join(outDir, 'songs-scrolled.png') })
-const duringScroll = await win.evaluate(() => window.__longTasks.splice(0))
+const duringScroll = (await takeLongTasks()).after
 
 await win.evaluate(() => (location.hash = '#/library/albums'))
 await sleep(800)
@@ -121,7 +140,7 @@ await sleep(1000)
 const searchSteady = await measureSearch()
 
 // forced full rescan: every row is rewritten and streamed back to the renderer
-await win.evaluate(() => window.__longTasks.splice(0))
+await takeLongTasks()
 const prevRe = re.finishedAt
 await win.evaluate(() => window.resonance.library.rescan(true))
 let full
@@ -131,7 +150,7 @@ for (;;) {
   await sleep(100)
 }
 await sleep(2500) // let the trailing reload land
-const duringFull = await win.evaluate(() => window.__longTasks.splice(0))
+const duringFull = (await takeLongTasks()).after
 const reloadMs = await win.evaluate(async () => {
   const t = performance.now()
   let cursor = 0
@@ -145,7 +164,7 @@ const reloadMs = await win.evaluate(async () => {
 })
 
 const searchStats = { steady: searchSteady, afterForcedRescan: await measureSearch() }
-await win.evaluate(() => window.__longTasks.splice(0))
+await takeLongTasks()
 await win.evaluate(() => (location.hash = '#/search'))
 await sleep(600)
 const input = win.getByRole('textbox', { name: 'Search' }).last()
@@ -153,7 +172,7 @@ await input.click()
 await input.pressSequentially('the night drive', { delay: 60 })
 await sleep(800)
 await win.screenshot({ path: join(outDir, 'search-typing.png') })
-const duringTyping = await win.evaluate(() => window.__longTasks.splice(0))
+const duringTyping = (await takeLongTasks()).after
 
 const mem = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, mb: Math.round(m.memory.workingSetSize / 1024) })))
 await app.close()
@@ -164,6 +183,7 @@ const report = {
   filesPerSec: Math.round(scan.added / (scanMs / 1000)),
   uiVisibleAfterScanMs: uiMs,
   renderedRows: rows,
+  longTasksAtStartup: { count: startupTasks.length, max: Math.max(0, ...startupTasks), note: 'first render, before the first contentful paint' },
   longTasksDuringScan: { count: duringScan.length, max: Math.max(0, ...duringScan) },
   scroll: scrollStats,
   longTasksDuringScroll: { count: duringScroll.length, max: Math.max(0, ...duringScroll) },
