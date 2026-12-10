@@ -15,12 +15,14 @@ import { _electron as electron } from 'playwright-core'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const electronPath = require('electron')
+// SMOKE_EXE=<path to a packaged Resonance.exe> runs every check against that build instead of out/
+const packagedExe = process.env.SMOKE_EXE ? resolve(process.env.SMOKE_EXE) : null
 const library = join(root, 'fixtures', 'library')
 const outDir = join(root, '.test-data', 'smoke')
 const profile = join(root, '.test-data', 'profile')
 const onboardingProfile = join(root, '.test-data', 'profile-onboarding')
 
-if (!existsSync(join(root, 'out', 'main', 'index.js'))) throw new Error('Run `npm run build` first')
+if (packagedExe ? !existsSync(packagedExe) : !existsSync(join(root, 'out', 'main', 'index.js'))) throw new Error(packagedExe ? `No such file: ${packagedExe}` : 'Run `npm run build` first')
 if (!existsSync(library)) throw new Error('Run `npm run fixtures` first')
 
 rmSync(outDir, { recursive: true, force: true })
@@ -77,8 +79,8 @@ async function until(fn, timeout = 15000, step = 200) {
 
 async function launch(env) {
   const app = await electron.launch({
-    executablePath: electronPath,
-    args: [root],
+    executablePath: packagedExe ?? electronPath,
+    args: packagedExe ? [] : [root],
     cwd: root,
     env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, ...env }
   })

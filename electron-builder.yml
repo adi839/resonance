@@ -1,0 +1,44 @@
+# Windows installer (ARCHITECTURE §11, DECISIONS D57, D140–D143). Build with `npm run dist`.
+appId: app.resonance.player
+productName: Resonance
+copyright: Copyright © 2026 Resonance
+directories:
+  buildResources: build
+  output: release/${version}
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+  # native modules ship N-API prebuilds for every platform; keep only what Windows x64 needs
+  - '!**/node_modules/better-sqlite3/{deps,src,docs}/**'
+  - '!**/node_modules/better-sqlite3/prebuilds/{darwin,linux,linuxmusl}-*.node'
+  - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64.node'
+  - '!**/node_modules/@img/sharp-wasm32/**'
+asarUnpack:
+  - '**/node_modules/better-sqlite3/**'
+  - '**/node_modules/sharp/**'
+  - '**/node_modules/@img/**'
+# better-sqlite3 and sharp load N-API binaries that work in Node and Electron alike: nothing to rebuild
+npmRebuild: false
+electronLanguages:
+  - en-US
+  - ro
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Resonance-Setup-${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Resonance
+  uninstallDisplayName: Resonance
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # your library database, history and covers stay unless you delete %APPDATA%\Resonance yourself
+  deleteAppDataOnUninstall: false

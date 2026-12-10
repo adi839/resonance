@@ -826,12 +826,20 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 
 ## 11. Packaging
 
-- electron-builder, **NSIS** target, x64. `resources/icon.ico` (256 px). Per-user install, with optional
-  directory choice.
-- `asarUnpack`: `**/node_modules/better-sqlite3/**` and `**/node_modules/sharp/**` (plus `@img/*`
-  binaries).
-- `postinstall: electron-builder install-app-deps` rebuilds native modules for the Electron ABI.
-- User data in `%APPDATA%/Resonance`: `resonance.db`, `covers/`, `logs/`.
+- electron-builder (`electron-builder.yml`), **NSIS** target, x64: `npm run dist` → `release/<version>/
+  Resonance-Setup-<version>.exe`. Per-user install (no admin) with optional directory choice, desktop and
+  Start-menu shortcuts (D140).
+- Icons: `build/icon.ico` (16–256 px) and `build/icon.png` (512 px), rendered from the logo SVG by
+  `scripts/make-icon.mjs`.
+- Only `out/**` and the production dependencies ship. better-sqlite3 13 and sharp load **N-API prebuilds**
+  that work in Node and Electron alike, so packaging rebuilds nothing (`npmRebuild: false`); other
+  platforms' binaries and sharp's wasm fallback are left out; `asarUnpack` keeps the native modules on disk.
+  Chromium locales are trimmed to en-US and ro (D141).
+- NSIS cannot open paths longer than 260 characters: release builds run in a clean clone at a short path,
+  which also ties every installer to a commit (D142). `SMOKE_EXE=<…>/win-unpacked/Resonance.exe npm run
+  smoke` runs the whole smoke test against the packaged app.
+- Unsigned (no certificate): SmartScreen asks once ("More info → Run anyway").
+- User data in `%APPDATA%/Resonance`: `resonance.db`, `covers/`, `logs/`; kept on uninstall.
 
 ---
 

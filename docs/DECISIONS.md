@@ -201,3 +201,11 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 | D137 | Settings → **Online features**: master switch, "Find lyrics online" (greyed while the master is off), "Save found lyrics next to songs" (needs both). Flipping online lyrics reloads lyrics views that were waiting for it | Brief: lyrics sources and an online master switch; OFF = fully offline. |
 | D138 | Tests never reach lrclib.net: `RESONANCE_LRCLIB_URL` is honoured only with `RESONANCE_TEST_HOOKS`; the smoke test serves a mock LRCLIB on localhost; the scale test points at a closed local port | Deterministic tests, no load on a free community service. |
 | D139 | Search stays **synchronous in main** with lyrics (D104 holds): at 20k tracks the server P95 is 17 ms (P50 8 ms) on a busy test machine, and a lyrics query with all 20k songs having lyrics takes 2–5 ms | Within the 30 ms target; a worker hop would cost more than it saves. |
+
+## Packaging and distribution (added 2026-12-10, at the user's request: a GitHub repo and a download)
+| # | Decision | Why |
+|---|---|---|
+| D140 | NSIS installer, **per user** (no admin), folder can be changed, desktop + Start-menu shortcuts; app data kept on uninstall; **unsigned** | Brief: an NSIS installer with an app icon. No code-signing certificate exists, so SmartScreen warns once; the README says how to get past it. |
+| D141 | No native rebuild when packaging; ship only Windows x64 binaries; Chromium locales en-US + ro | better-sqlite3 13 and sharp use N-API prebuilds that load in Node and Electron, so tests and the app share one install and packaging needs no compiler. Electron's own exe is ~250 MB of the ~340 MB installed size; the installer is ~120 MB. |
+| D142 | Release installers are built in a **clean clone at a short path** and published as **GitHub Releases**; versions follow milestones (0.5.0 = M5 … 1.0.0 = M7) | NSIS can't open paths over 260 characters; a clean clone also guarantees the installer matches a commit. |
+| D143 | The GitHub repository is **private**; the owner can make it public in Settings → General → Danger Zone | Publishing code or an installer to the world is the owner's call; a private repo already gives them the download (Releases) and a backup. |
