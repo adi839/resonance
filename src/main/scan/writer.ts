@@ -50,10 +50,10 @@ export class LibraryWriter {
       insertTrack: db.prepare(
         `INSERT INTO tracks (path, folder_id, size, mtime_ms, title, title_norm, album_id, artist_display,
            track_no, track_total, disc_no, disc_total, year, duration_ms, bitrate, sample_rate, codec, lossless, playable,
-           rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, cover_id, meta_source, missing, added_at, updated_at)
+           rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, isrc, cover_id, meta_source, missing, added_at, updated_at)
          VALUES (@path, @folderId, @size, @mtimeMs, @title, @titleNorm, @albumId, @artistDisplay,
            @trackNo, @trackTotal, @discNo, @discTotal, @year, @durationMs, @bitrate, @sampleRate, @codec, @lossless, @playable,
-           @rgTrackGain, @rgTrackPeak, @rgAlbumGain, @rgAlbumPeak, @coverId, @metaSource, 0, @now, @now)`
+           @rgTrackGain, @rgTrackPeak, @rgAlbumGain, @rgAlbumPeak, @isrc, @coverId, @metaSource, 0, @now, @now)`
       ),
       updateTrack: db.prepare(
         `UPDATE tracks SET path = @path, folder_id = @folderId, size = @size, mtime_ms = @mtimeMs, title = @title,
@@ -61,7 +61,7 @@ export class LibraryWriter {
            track_total = @trackTotal, disc_no = @discNo, disc_total = @discTotal, year = @year, duration_ms = @durationMs,
            bitrate = @bitrate, sample_rate = @sampleRate, codec = @codec, lossless = @lossless, playable = @playable,
            rg_track_gain = @rgTrackGain, rg_track_peak = @rgTrackPeak, rg_album_gain = @rgAlbumGain,
-           rg_album_peak = @rgAlbumPeak, cover_id = @coverId, meta_source = @metaSource, missing = 0,
+           rg_album_peak = @rgAlbumPeak, isrc = @isrc, cover_id = @coverId, meta_source = @metaSource, missing = 0,
            missing_since = NULL, updated_at = @now
          WHERE id = @id`
       ),
@@ -88,10 +88,13 @@ export class LibraryWriter {
         `SELECT id, album_id FROM tracks WHERE missing = 0 AND (path LIKE ? ESCAPE '\\')`
       ),
       albumKey: db.prepare('SELECT group_key FROM albums WHERE id = ?'),
+      // a cover found online (Cover Art Archive) stays until the album's own files bring one
       albumCoverYear: db.prepare(
         `UPDATE albums SET
-           cover_id = (SELECT cover_id FROM tracks WHERE album_id = @id AND missing = 0 AND cover_id IS NOT NULL
-                       ORDER BY COALESCE(disc_no, 1), COALESCE(track_no, 9999) LIMIT 1),
+           cover_id = COALESCE(
+             (SELECT cover_id FROM tracks WHERE album_id = @id AND missing = 0 AND cover_id IS NOT NULL
+               ORDER BY COALESCE(disc_no, 1), COALESCE(track_no, 9999) LIMIT 1),
+             (SELECT c.id FROM covers c WHERE c.id = albums.cover_id AND c.source = 'caa')),
            year = COALESCE((SELECT MAX(year) FROM tracks WHERE album_id = @id AND missing = 0), year)
          WHERE id = @id`
       ),
@@ -101,12 +104,17 @@ export class LibraryWriter {
           GROUP BY ta.artist_id`
       ),
       setAlbumArtist: db.prepare('UPDATE albums SET album_artist_id = ?, is_compilation = ? WHERE id = ?'),
+      // the artist's most used cover; else the cover of one of their albums (one found online)
       artistImages: db.prepare(
-        `UPDATE artists SET image_cover_id = (
-           SELECT t.cover_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
-            WHERE ta.artist_id = artists.id AND t.missing = 0 AND t.cover_id IS NOT NULL
-            GROUP BY t.cover_id
-            ORDER BY MIN(ta.role = 'featured'), COUNT(*) DESC LIMIT 1)`
+        `UPDATE artists SET image_cover_id = COALESCE(
+           (SELECT t.cover_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+             WHERE ta.artist_id = artists.id AND t.missing = 0 AND t.cover_id IS NOT NULL
+             GROUP BY t.cover_id
+             ORDER BY MIN(ta.role = 'featured'), COUNT(*) DESC LIMIT 1),
+           (SELECT al.cover_id FROM albums al
+             WHERE al.album_artist_id = artists.id AND al.cover_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing = 0)
+             ORDER BY al.year DESC, al.id LIMIT 1))`
       )
     }
   }
@@ -186,6 +194,7 @@ export class LibraryWriter {
       rgTrackPeak: p.rgTrackPeak ?? null,
       rgAlbumGain: p.rgAlbumGain ?? null,
       rgAlbumPeak: p.rgAlbumPeak ?? null,
+      isrc: p.isrc ?? null,
       coverId,
       metaSource: p.metaSource,
       now

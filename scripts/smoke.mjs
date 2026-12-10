@@ -66,6 +66,45 @@ const lrclib = createServer((req, res) => {
 })
 await new Promise((r) => lrclib.listen(0, '127.0.0.1', r))
 const lrclibUrl = `http://127.0.0.1:${lrclib.address().port}`
+
+/* Mock MusicBrainz, Cover Art Archive and Last.fm on localhost (M7): the app never reaches the real ones in tests */
+const onlineHits = []
+const MOCK_RG = '6a0cd3a2-0000-4000-8000-00000000d3e0'
+const MOCK_RG_NEAR = '6a0cd3a2-0000-4000-8000-0000000000aa'
+const LASTFM_GOOD = '0123456789abcdef0123456789abcdef'
+// an image no fixture uses, so it is stored as a cover of its own
+const coverPng = readFileSync(join(root, 'build', 'icon.png'))
+const onlineMock = createServer((req, res) => {
+  const u = new URL(req.url, 'http://mock')
+  onlineHits.push({ path: u.pathname, q: Object.fromEntries(u.searchParams), ua: req.headers['user-agent'], at: Date.now() })
+  const json = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  if (u.pathname === '/mb/ws/2/release-group/') {
+    const q = u.searchParams.get('query') ?? ''
+    if (q.includes('Untitled Demos')) return json(200, { 'release-groups': [{ id: MOCK_RG, title: 'Untitled Demos', score: 100, 'artist-credit': [{ name: 'Lumen' }] }] })
+    // a different record with a similar name: must not be taken
+    if (q.includes('Quiet Room')) return json(200, { 'release-groups': [{ id: MOCK_RG_NEAR, title: 'Quiet Rooms (Live at the Barbican)', score: 95, 'artist-credit': [{ name: 'Aurelia Vance' }] }] })
+    return json(200, { 'release-groups': [] })
+  }
+  if (u.pathname === `/caa/release-group/${MOCK_RG}/front-500`) {
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': coverPng.length })
+    return res.end(coverPng)
+  }
+  if (u.pathname.startsWith('/caa/')) return json(404, {})
+  if (u.pathname === '/lastfm/2.0/') {
+    if (u.searchParams.get('api_key') !== LASTFM_GOOD) return json(403, { error: 10, message: 'Invalid API key - You must be granted a valid key by last.fm' })
+    const artist = u.searchParams.get('artist')
+    const similar = { 'Kito & Mara': [['Lumen', '0.81'], ['Somebody Elsewhere', '0.92']], Lumen: [['Kito & Mara', '0.81'], ['Aurelia Vance', '0.42']] }
+    const tags = { 'Kito & Mara': [['synthwave', 100], ['seen live', 60]], Lumen: [['synthwave', 100], ['ambient', 70]] }
+    if (u.searchParams.get('method') === 'artist.getsimilar') return json(200, { similarartists: { artist: (similar[artist] ?? []).map(([name, match]) => ({ name, match })), '@attr': { artist } } })
+    if (u.searchParams.get('method') === 'artist.gettoptags') return json(200, { toptags: { tag: (tags[artist] ?? []).map(([name, count]) => ({ name, count })), '@attr': { artist } } })
+  }
+  json(404, {})
+})
+await new Promise((r) => onlineMock.listen(0, '127.0.0.1', r))
+const onlineUrl = `http://127.0.0.1:${onlineMock.address().port}`
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -82,7 +121,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? [] : [root],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -998,6 +1037,378 @@ await recsSection.scrollIntoViewIfNeeded().catch(() => {})
 await recsSection.screenshot({ path: join(outDir, '45-settings-recs.png') }).catch(() => {})
 await store((s) => s.pause())
 
+/* ───────── 3h. M7: playback settings (equalizer, normalisation, crossfade) ───────── */
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).dblclick()
+await until(async () => (await P()).isPlaying, 4000)
+await go(win, '#/settings')
+const playbackSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Playback', exact: true }) })
+await playbackSection.getByTestId('equalizer').waitFor({ timeout: 5000 }).catch(() => {})
+await playbackSection.getByRole('button', { name: 'Bass boost', exact: true }).click()
+const eqOn = await until(async () => {
+  const e = (await P()).engine
+  return e?.eq && e.eq[0] > 0 && e.preamp < 1 ? e : null
+}, 4000)
+const eqSaved = await win.evaluate(() => window.resonance.settings.get().then((s) => s.playback))
+check('an equalizer preset shapes the sound at once, with headroom so boosts don’t clip', !!eqOn && eqSaved.eqEnabled && eqSaved.eqPreset === 'bassBoost', { eq: eqOn?.eq, preamp: eqOn?.preamp, preset: eqSaved.eqPreset })
+await playbackSection.getByRole('group', { name: 'Normalize volume' }).getByRole('button', { name: 'Off', exact: true }).click()
+const normOff = await until(async () => ((await P()).engine?.gainDb === 0 ? true : null), 3000)
+await playbackSection.getByRole('group', { name: 'Normalize volume' }).getByRole('button', { name: 'Song', exact: true }).click()
+const normTrack = await until(async () => {
+  const s = await win.evaluate(() => window.resonance.settings.get().then((x) => x.playback.normalization))
+  const g = (await P()).engine?.gainDb
+  return s === 'track' && typeof g === 'number' && Number.isFinite(g) ? { s, g } : null
+}, 4000)
+check('loudness normalisation can be switched per song, and off', !!normOff && !!normTrack, normTrack)
+const xfThumb = playbackSection.getByTestId('crossfade').getByRole('slider')
+await xfThumb.focus()
+for (let i = 0; i < 4; i++) await win.keyboard.press('ArrowRight')
+const xfSaved = await until(async () => {
+  const s = await win.evaluate(() => window.resonance.settings.get().then((x) => x.playback.crossfadeSec))
+  return s === 4 ? s : null
+}, 3000)
+const xfLabel = await playbackSection.getByTestId('crossfade').innerText().catch(() => '')
+check('the crossfade slider saves its length', xfSaved === 4 && /4 s/.test(xfLabel), { xfSaved, xfLabel })
+await playbackSection.scrollIntoViewIfNeeded().catch(() => {})
+await playbackSection.screenshot({ path: join(outDir, '46-settings-playback.png') }).catch(() => {})
+await win.evaluate(() => window.resonance.settings.set({ playback: { crossfadeSec: 0, eqEnabled: false, normalization: 'auto' } }))
+await store((s) => s.pause())
+
+/* ───────── 3i. M7: playlists ───────── */
+const plApi = (fn, ...args) => win.evaluate(([f, a]) => new Function('api', 'args', `return (${f})(api, args)`)(window.resonance.playlists, a), [fn.toString(), args])
+const plEntries = (id) => mainDb('SELECT id, track_id AS trackId, title FROM playlist_entries WHERE playlist_id = ? ORDER BY pos, id', id)
+
+// create from the sidebar "+"
+await win.getByTestId('sidebar-create').click()
+await win.getByTestId('create-playlist').click()
+await win.getByTestId('playlist-page').waitFor({ timeout: 5000 }).catch(() => {})
+const pl1Title = await win.locator('[data-testid="playlist-page"] h1').textContent().catch(() => '')
+const pl1 = Number(await win.getByTestId('playlist-page').getAttribute('data-playlist-id').catch(() => 0))
+check('"+" → New playlist creates "My playlist #1" and opens it', pl1 > 0 && pl1Title === 'My playlist #1', { pl1, pl1Title })
+
+// add from a song's right-click menu
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Add to playlist' }).hover()
+await win.getByRole('menuitem', { name: 'My playlist #1' }).click()
+const addedToast = await win.getByText('Added to My playlist #1').first().isVisible().catch(() => false)
+const afterMenu = await until(async () => { const e = await plEntries(pl1); return e.length === 1 ? e : null }, 3000)
+check('"Add to playlist" in the song menu adds it, with a confirmation', !!afterMenu && afterMenu[0].trackId === neonTracks[0].id && addedToast, { afterMenu, addedToast })
+
+// drag a song onto the playlist in the sidebar (the app's own drag handlers, driven with DragEvents)
+const dragTo = (src, dst) =>
+  win.evaluate(([s, d]) => {
+    const dt = new DataTransfer()
+    const a = document.querySelector(s)
+    const b = document.querySelector(d)
+    if (!a || !b) return false
+    const r = b.getBoundingClientRect()
+    const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 10, clientY: r.top + r.height / 2 }
+    a.dispatchEvent(new DragEvent('dragstart', at))
+    b.dispatchEvent(new DragEvent('dragenter', at))
+    b.dispatchEvent(new DragEvent('dragover', at))
+    b.dispatchEvent(new DragEvent('drop', at))
+    a.dispatchEvent(new DragEvent('dragend', at))
+    return true
+  }, [src, dst])
+const dragged = await dragTo(`[role="row"][data-track-id="${neonTracks[1].id}"]`, `[data-testid="sidebar-playlist"][data-playlist-id="${pl1}"]`)
+const afterDrag = await until(async () => { const e = await plEntries(pl1); return e.length === 2 ? e : null }, 3000)
+check('dragging a song onto a sidebar playlist adds it', dragged && afterDrag?.[1].trackId === neonTracks[1].id, afterDrag)
+
+// a whole album from its card menu; songs already there are skipped
+await go(win, '#/library/albums')
+await win.locator('[role="link"]', { hasText: 'Neon Coast' }).first().click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Add to playlist' }).hover()
+await win.getByRole('menuitem', { name: 'My playlist #1' }).click()
+const afterAlbum = await until(async () => { const e = await plEntries(pl1); return e.length === neonTracks.filter((t) => t.playable).length ? e : null }, 3000)
+const skipToast = await win.getByText(/already there/).first().isVisible().catch(() => false)
+check('adding an album skips the songs already in the playlist', !!afterAlbum && skipToast && new Set(afterAlbum.map((e) => e.trackId)).size === afterAlbum.length, { n: afterAlbum?.length, skipToast })
+
+// the playlist page: rows, reorder with Alt+↑ and by dragging, rename, play
+await go(win, `#/playlist/${pl1}`)
+await win.locator('[data-testid="playlist-rows"] [data-entry-id]').first().waitFor({ timeout: 4000 }).catch(() => {})
+const rowsBefore = await plEntries(pl1)
+await win.locator(`[data-entry-id="${rowsBefore[1].id}"]`).focus()
+await win.keyboard.press('Alt+ArrowUp')
+const afterKey = await until(async () => { const e = await plEntries(pl1); return e[0].id === rowsBefore[1].id ? e : null }, 3000)
+check('Alt+↑ moves a song up in the playlist', !!afterKey, afterKey?.slice(0, 3).map((e) => e.id))
+const order1 = (await plEntries(pl1)).map((e) => e.id)
+const movedDrag = await win.evaluate(([fromId, toId]) => {
+  const dt = new DataTransfer()
+  const a = document.querySelector(`[data-entry-id="${fromId}"]`)
+  const b = document.querySelector(`[data-entry-id="${toId}"]`)
+  if (!a || !b) return false
+  const r = b.getBoundingClientRect()
+  const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 40, clientY: r.bottom - 4 }
+  a.dispatchEvent(new DragEvent('dragstart', at))
+  b.parentElement.dispatchEvent(new DragEvent('dragover', at))
+  b.parentElement.dispatchEvent(new DragEvent('drop', at))
+  a.dispatchEvent(new DragEvent('dragend', at))
+  return true
+}, [order1[0], order1[2]])
+const afterDragMove = await until(async () => { const e = (await plEntries(pl1)).map((x) => x.id); return e[2] === order1[0] ? e : null }, 3000)
+check('dragging a row below another reorders the playlist', movedDrag && !!afterDragMove, { before: order1.slice(0, 4), after: afterDragMove?.slice(0, 4) })
+
+await win.getByTestId('playlist-more').click()
+await win.getByTestId('menu-edit-details').click()
+await win.getByTestId('details-name').fill('Road Trip')
+await win.locator('[data-testid="details-editor"] textarea').fill('Windows down, volume up')
+await win.getByTestId('details-save').click()
+const renamed = await until(async () => {
+  const h = await win.locator('[data-testid="playlist-page"] h1').textContent().catch(() => '')
+  const side = await win.locator(`[data-testid="sidebar-playlist"][data-playlist-id="${pl1}"]`).innerText().catch(() => '')
+  return h === 'Road Trip' && side.includes('Road Trip') ? { h, side } : null
+}, 3000)
+const desc = await win.locator('[data-testid="playlist-page"]').getByText('Windows down, volume up').isVisible().catch(() => false)
+check('Edit details renames the playlist everywhere and sets its description', !!renamed && desc, { renamed, desc })
+await shot(win, '47-playlist-page')
+await win.getByRole('button', { name: 'Play Road Trip', exact: true }).click()
+const plPlaying = await until(async () => { const p = await P(); return p.isPlaying && p.contextType === 'playlist' ? p : null }, 4000)
+const firstEntry = (await plEntries(pl1))[0]
+check('a playlist plays in its own order, as its own context', !!plPlaying && plPlaying.currentId === firstEntry.trackId, { current: plPlaying?.currentId, first: firstEntry.trackId })
+await store((s) => s.pause())
+
+// remove a song from the playlist via its menu
+const lastEntry = (await plEntries(pl1)).at(-1)
+await win.locator(`[data-entry-id="${lastEntry.id}"]`).click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Remove from this playlist' }).click()
+const plAfterRemove = await until(async () => { const e = await plEntries(pl1); return e.every((x) => x.id !== lastEntry.id) ? e : null }, 3000)
+check('"Remove from this playlist" removes just that entry', !!plAfterRemove && plAfterRemove.length === afterAlbum.length - 1, plAfterRemove?.length)
+
+// export as M3U8 (no dialog in tests)
+for (const f of readdirSync(exportDir)) if (f.endsWith('.m3u8')) unlinkSync(join(exportDir, f))
+await win.getByTestId('playlist-more').click()
+await win.getByTestId('menu-export').click()
+const m3uFile = await until(() => { const f = readdirSync(exportDir).find((x) => x.endsWith('.m3u8')); return f ?? null }, 4000)
+const m3u = m3uFile ? readFileSync(join(exportDir, m3uFile), 'utf8') : ''
+check('"Export as M3U" writes an extended M3U with every song', m3uFile === 'Road Trip.m3u8' && m3u.includes('#EXTM3U') && m3u.includes('#PLAYLIST:Road Trip') && (m3u.match(/#EXTINF:/g) ?? []).length === plAfterRemove?.length, { m3uFile, lines: m3u.split('\n').length })
+
+// smart playlist: album is "Neon Coast"
+await win.getByTestId('sidebar-create').click()
+await win.getByTestId('create-smart').click()
+await win.getByTestId('smart-editor').waitFor({ timeout: 4000 }).catch(() => {})
+await win.getByTestId('smart-name').fill('Neon only')
+const rule = win.getByTestId('smart-rule').first()
+await rule.locator('select').nth(0).selectOption('album')
+await rule.locator('select').nth(1).selectOption('is')
+await rule.locator('input').first().fill('neon coast')
+await win.getByTestId('smart-sort').selectOption('title')
+const previewText = await until(async () => { const tx = await win.getByTestId('smart-preview').innerText().catch(() => ''); return /^\d+ songs? right now/.test(tx) ? tx : null }, 4000)
+await shot(win, '48-smart-editor')
+await win.getByTestId('smart-save').click()
+await win.getByTestId('playlist-page').waitFor({ timeout: 5000 }).catch(() => {})
+await sleep(600)
+const smartId = Number(await win.getByTestId('playlist-page').getAttribute('data-playlist-id').catch(() => 0))
+const smartRows = await win.locator('[data-testid="playlist-rows"] [data-entry-id]').count()
+const smartKind = await win.locator('[data-testid="playlist-page"]').getByText('Smart playlist', { exact: true }).first().isVisible().catch(() => false)
+check('a smart playlist holds the songs its rules match (live preview in the editor)', smartId > 0 && smartKind && smartRows === neonTracks.length && previewText?.startsWith(`${neonTracks.length} `), { smartRows, previewText, neon: neonTracks.length })
+
+// import: Spotify account data, an Exportify CSV and an M3U; one song isn't in the library
+const importDir = join(outDir, 'import')
+mkdirSync(importDir, { recursive: true })
+const pick = (t) => ({ trackName: t.title, artistName: t.artist, albumName: t.album ?? '' })
+writeFileSync(
+  join(importDir, 'Playlist1.json'),
+  JSON.stringify({
+    playlists: [
+      { name: 'Spotify Favourites', items: [{ track: pick(neonTracks[2]) }, { track: pick(glassTracks[0]) }, { track: { trackName: 'Night Bus', artistName: 'Lumen', albumName: 'City Lights' } }] },
+      { name: 'Empty one', items: [] }
+    ]
+  })
+)
+const csvRow = (t) => [t.title, t.artist, t.album ?? '', String(t.durationMs)].map((v) => `"${v.replace(/"/g, '""')}"`).join(',')
+writeFileSync(join(importDir, 'exportify.csv'), ['"Track Name","Artist Name(s)","Album Name","Track Duration (ms)"', csvRow(glassTracks[1]), csvRow(neonTracks[3])].join('\r\n'))
+writeFileSync(join(importDir, 'old player.m3u8'), ['#EXTM3U', `#EXTINF:30,${neonTracks[0].artist} - ${neonTracks[0].title}`, neonTracks[0].path, 'https://radio.example/stream', glassTracks[2].path].join('\n'))
+await app.evaluate(({}, files) => (globalThis.__resonance.testHooks.openFiles = files), ['Playlist1.json', 'exportify.csv', 'old player.m3u8'].map((f) => join(importDir, f)))
+await go(win, '#/library/playlists')
+await win.getByTestId('open-import').click()
+await win.getByTestId('import-choose').click()
+await win.getByTestId('import-preview').waitFor({ timeout: 15000 }).catch(() => {})
+await sleep(400)
+const cards = await win.locator('[data-testid="import-card"]').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ')))
+check('import reads Spotify data, CSV and M3U, and finds the songs in the library', cards.length === 3 && /2 found.*1 not in library/.test(cards[0]) && /2 found/.test(cards[1]) && /2 found/.test(cards[2]), cards)
+await shot(win, '49-import-review')
+await win.getByTestId('import-commit').click()
+await win.getByTestId('playlist-page').waitFor({ timeout: 6000 }).catch(() => {})
+await sleep(700)
+await app.evaluate(() => (globalThis.__resonance.testHooks.openFiles = null))
+const imported = await mainDb("SELECT p.id, p.name, p.source, COUNT(e.id) AS n, SUM(e.track_id IS NULL) AS missing FROM playlists p JOIN playlist_entries e ON e.playlist_id = p.id WHERE p.source IS NOT NULL GROUP BY p.id ORDER BY p.id")
+check('imported playlists keep songs you don’t have as placeholders', imported.length === 3 && imported[0].name === 'Spotify Favourites' && imported[0].missing === 1 && imported.slice(1).every((p) => p.missing === 0 && p.n === 2), imported)
+const missingRow = win.locator('[data-testid="playlist-rows"] [data-missing]').first()
+const missingText = await missingRow.innerText().catch(() => '')
+await missingRow.click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Find in store' }).hover()
+await win.getByRole('menuitem', { name: 'Bandcamp' }).waitFor({ timeout: 3000 }).catch(() => {})
+const storeItems = await win.getByRole('menuitem', { name: /Bandcamp|Qobuz|7digital|Apple Music|Amazon Music/ }).count()
+await win.keyboard.press('Escape')
+await win.keyboard.press('Escape')
+check('a placeholder shows as "Not in your library", with store searches in its menu', missingText.includes('Night Bus') && missingText.includes('Not in your library') && storeItems === 5, { missingText: missingText.replace(/\s+/g, ' '), storeItems })
+await shot(win, '50-playlist-placeholder')
+
+// the song arrives in a music folder: the placeholder fills in
+const nbDir = join(library, 'Placeholder Test')
+mkdirSync(nbDir, { recursive: true })
+copyFileSync(join(library, 'Loose', 'Lumen - Afterglow.mp3'), join(nbDir, 'Lumen - Night Bus.mp3'))
+const filled = await until(async () => {
+  const r = await mainDb("SELECT e.track_id AS trackId FROM playlist_entries e WHERE e.title = 'Night Bus'")
+  return r[0]?.trackId ? r[0] : null
+}, 30000, 500)
+check('a placeholder fills in when a matching song is added to the library', !!filled, filled)
+rmSync(nbDir, { recursive: true, force: true })
+await until(() => win.evaluate(async () => !(await window.resonance.library.getTracks(0, 5000)).rows.some((t) => t.title === 'Night Bus')), 20000, 500)
+
+// search finds playlists; delete from the sidebar
+await go(win, '#/search?q=road')
+await sleep(900)
+const searchPl = await win.locator('[data-testid="search-results"]').getByText('Road Trip', { exact: true }).first().isVisible().catch(() => false)
+check('search finds playlists by name', searchPl)
+await win.locator(`[data-testid="sidebar-playlist"][data-playlist-id="${smartId}"]`).click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Delete' }).click()
+await win.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+const gone = await until(async () => ((await mainDb('SELECT COUNT(*) AS n FROM playlists WHERE id = ?', smartId))[0].n === 0 ? true : null), 3000)
+const sideGone = (await win.locator(`[data-testid="sidebar-playlist"][data-playlist-id="${smartId}"]`).count()) === 0
+check('a playlist is deleted after confirming, and leaves the sidebar', !!gone && sideGone)
+await go(win, '#/library/playlists')
+await sleep(500)
+await shot(win, '51-library-playlists')
+report.data.playlists = await plApi((api) => api.list().then((l) => l.map((p) => `${p.name}: ${p.trackCount}${p.missingCount ? ` +${p.missingCount} missing` : ''}`)))
+
+/* ───────── 3j. M7: online covers and Last.fm, storage, desktop settings ───────── */
+const online = () => app.evaluate(async () => {
+  await globalThis.__resonance.enrichment.whenIdle()
+  return globalThis.__resonance.enrichment.status()
+})
+// covers: the job ran in the background since launch (mock MusicBrainz knows "Untitled Demos" only)
+const coverDone = await until(async () => {
+  const r = await mainDb("SELECT al.title, c.source FROM albums al LEFT JOIN covers c ON c.id = al.cover_id WHERE al.title IN ('Untitled Demos', 'Quiet Room') ORDER BY al.title")
+  return r.find((x) => x.title === 'Untitled Demos')?.source === 'caa' ? r : null
+}, 20000, 500)
+const mbHits = onlineHits.filter((h) => h.path.startsWith('/mb/'))
+const caaHits = onlineHits.filter((h) => h.path.startsWith('/caa/'))
+check(
+  'an album without a cover gets the one MusicBrainz has; a look-alike album is left alone',
+  coverDone?.[0]?.source === null && caaHits.length === 1 && mbHits.length >= 2 && mbHits.every((h) => /^Resonance\//.test(h.ua)),
+  { coverDone, mb: mbHits.map((h) => `${h.at - t0} ${h.q.query}`), caa: caaHits.map((h) => h.at - t0), events: await app.evaluate(() => globalThis.__resonance.enrichment.events) }
+)
+const demoTrack = await until(() => win.evaluate(async () => {
+  const p = await window.resonance.library.getTracks(0, 5000)
+  return p.rows.find((t) => t.title === 'Sketch One')?.coverHash ?? null
+}), 5000)
+check('the album’s songs show the cover found online', !!demoTrack)
+
+await go(win, '#/settings')
+const onlineSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Online features', exact: true }) })
+const coverStatus = await onlineSection.getByTestId('covers-status').innerText().catch(() => '')
+check('Settings tells how many covers were found', /Found a cover for 1 album/.test(coverStatus), coverStatus)
+
+// Last.fm: a malformed key is refused, a wrong one is reported, a good one fills in similar artists
+const keyField = onlineSection.getByTestId('lastfm-key')
+await keyField.fill('not a key')
+await onlineSection.getByTestId('lastfm-key-save').click()
+const formatError = await onlineSection.getByRole('alert').innerText().catch(() => '')
+const unsaved = await win.evaluate(() => window.resonance.settings.get().then((s) => s.online.lastfmApiKey))
+check('a malformed Last.fm key is refused before anything is sent', /32 letters/.test(formatError) && unsaved === '' && !onlineHits.some((h) => h.path.startsWith('/lastfm')), formatError)
+await keyField.fill('f'.repeat(32))
+await onlineSection.getByTestId('lastfm-key-save').click()
+const badKey = await until(async () => {
+  const s = await onlineSection.getByTestId('lastfm-status').innerText().catch(() => '')
+  return /didn’t accept/.test(s) ? s : null
+}, 8000)
+check('a key Last.fm turns down is reported in Settings', !!badKey, badKey)
+await keyField.fill(LASTFM_GOOD)
+await onlineSection.getByTestId('lastfm-key-save').click()
+const goodStatus = await until(async () => {
+  const s = await onlineSection.getByTestId('lastfm-status').innerText().catch(() => '')
+  return /have similar artists/.test(s) ? s : null
+}, 8000)
+const lastfmStatus = await online()
+const links = await mainDb('SELECT a.name AS fromName, b.name AS toName, e.match FROM external_similar e JOIN artists a ON a.id = e.from_id JOIN artists b ON b.id = e.to_id ORDER BY a.name, b.name')
+const tags = await mainDb('SELECT a.name, t.tag FROM external_tags t JOIN artists a ON a.id = t.entity_id ORDER BY a.name, t.tag')
+check(
+  'with a good key, Last.fm adds similar artists from the library and their tags (not "seen live")',
+  !!goodStatus && links.length === 3 && !links.some((l) => l.toName === 'Somebody Elsewhere') && tags.length === 3 && !tags.some((t) => t.tag === 'seen live') && lastfmStatus.lastfm.artists === 2,
+  { goodStatus, links, tags, lastfm: lastfmStatus.lastfm }
+)
+await onlineSection.scrollIntoViewIfNeeded().catch(() => {})
+await onlineSection.screenshot({ path: join(outDir, '52-settings-online.png') }).catch(() => {})
+
+// desktop settings
+const desktopSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Desktop', exact: true }) })
+await desktopSection.getByRole('switch', { name: 'Close to the tray' }).click()
+const trayOn = await until(() => win.evaluate(() => window.resonance.settings.get().then((s) => s.ui.closeToTray || null)), 2000)
+await desktopSection.getByRole('switch', { name: 'Close to the tray' }).click()
+const trayOff = await until(() => win.evaluate(() => window.resonance.settings.get().then((s) => !s.ui.closeToTray || null)), 2000)
+check('Settings has the tray and media-key switches', !!trayOn && !!trayOff && (await desktopSection.getByRole('switch').count()) === 2)
+
+// storage: sizes, then clear the cache
+const storageSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Storage', exact: true }) })
+const usageText = await until(async () => {
+  const s = await storageSection.getByTestId('storage').innerText().catch(() => '')
+  return /images/.test(s) && /\d+(\.\d)? (KB|MB)/.test(s) ? s.replace(/\s+/g, ' ') : null
+}, 4000)
+check('Storage shows the space covers, online data and the database take', !!usageText, usageText)
+const lrclibLyricsBefore = (await mainDb("SELECT COUNT(*) AS n FROM lyrics WHERE source = 'lrclib'"))[0].n
+const albumCoversBefore = (await mainDb('SELECT COUNT(*) AS n FROM albums WHERE cover_id IS NOT NULL'))[0].n
+await storageSection.scrollIntoViewIfNeeded().catch(() => {})
+await storageSection.screenshot({ path: join(outDir, '53-settings-storage.png') }).catch(() => {})
+await storageSection.getByTestId('clear-cache').click()
+await win.getByRole('alertdialog').getByRole('button', { name: 'Clear cache' }).click()
+const clearedToast = await until(() => win.getByText(/^Cache cleared · /).first().isVisible().catch(() => false), 4000)
+const lrclibLyricsAfter = (await mainDb("SELECT COUNT(*) AS n FROM lyrics WHERE source = 'lrclib'"))[0].n
+const albumCoversAfter = (await mainDb('SELECT COUNT(*) AS n FROM albums WHERE cover_id IS NOT NULL'))[0].n
+const coverFilesOk = await win.evaluate(async () => {
+  const p = await window.resonance.library.getTracks(0, 5000)
+  const hash = p.rows.find((t) => t.title === 'Arrival')?.coverHash
+  return hash ? (await fetch(`resonance://cover/${hash}/256`)).ok : false
+})
+check(
+  'Clear cache removes online data (lyrics found online too) but keeps every cover in use',
+  !!clearedToast && lrclibLyricsBefore > 0 && lrclibLyricsAfter === 0 && albumCoversAfter === albumCoversBefore && coverFilesOk,
+  { lrclibLyricsBefore, lrclibLyricsAfter, albumCoversBefore, albumCoversAfter, coverFilesOk }
+)
+await online()
+
+/* ───────── 3k. M7: mini player ───────── */
+const miniState = () => app.evaluate(() => globalThis.__resonance.mini.debug())
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[1].id}"]`).dblclick()
+await until(async () => (await P()).isPlaying, 4000)
+await win.getByTestId('mini-open').click()
+await win.getByTestId('mini-player').waitFor({ timeout: 4000 }).catch(() => {})
+const miniOn = await until(async () => {
+  const m = await miniState()
+  return m.active && m.onTop && m.bounds && m.bounds.width <= 640 && m.bounds.height <= 640 ? m : null
+}, 4000)
+const miniTitle = await win.getByTestId('mini-title').innerText().catch(() => '')
+check('the mini player is a small window that stays on top, showing the song', !!miniOn && miniTitle === neonTracks[1].title, { miniOn, miniTitle })
+await win.setViewportSize({ width: miniOn?.bounds.width ?? 320, height: (miniOn?.bounds.height ?? 320) - 32 }).catch(() => {})
+await sleep(400)
+await shot(win, '54-mini-player')
+await win.getByTestId('mini-play').click()
+const miniPaused = await until(async () => ((await P()).isPlaying ? null : true), 3000)
+await win.getByTestId('mini-play').click()
+const miniResumed = await until(async () => ((await P()).isPlaying ? true : null), 3000)
+check('the mini player’s controls drive playback', !!miniPaused && !!miniResumed)
+// the caption close button: back to the full window, nothing stops
+await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close())
+const backFull = await until(async () => {
+  const m = await miniState()
+  const sidebar = await win.locator('aside').first().isVisible().catch(() => false)
+  return !m.active && !m.onTop && sidebar && m.bounds.width >= 960 ? m : null
+}, 4000)
+check('closing the mini player brings the full window back, still playing', !!backFull && (await P()).isPlaying, backFull)
+await win.setViewportSize({ width: 1360, height: 860 }).catch(() => {})
+await win.locator('body').click({ position: { x: 700, y: 20 } }).catch(() => {})
+await win.keyboard.press('Control+Shift+M')
+const viaKey = await until(async () => ((await miniState()).active ? true : null), 3000)
+await sleep(300)
+await win.getByTestId('mini-back').click()
+const viaButton = await until(async () => ((await miniState()).active ? null : true), 3000)
+const remembered = await app.evaluate(() => globalThis.__resonance.playerState.getKv('ui.miniBounds'))
+check('Ctrl+Shift+M opens the mini player, its button goes back, and its place is remembered', !!viaKey && !!viaButton && !!remembered?.width, remembered)
+await win.setViewportSize({ width: 1360, height: 860 }).catch(() => {})
+await store((s) => s.pause())
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
@@ -1031,6 +1442,10 @@ await Promise.race([closed, sleep(10000)])
   check('restores the position', Math.abs(r.positionMs - savedState.positionMs) < 1500, { saved: Math.round(savedState.positionMs), restored: Math.round(r.positionMs) })
   const fb2 = await win2.evaluate(() => window.resonance.feedback.state())
   check('likes and hidden songs survive a restart', fb2.liked.length === 2 && fb2.hidden.length === 1, fb2)
+  const caa2 = await win2.evaluate(async () => (await window.resonance.library.getTracks(0, 5000)).rows.find((t) => t.title === 'Sketch One')?.coverHash ?? null)
+  check('a cover found online survives a restart', !!caa2)
+  const pl2 = await win2.evaluate(() => window.resonance.playlists.list())
+  check('playlists survive a restart', pl2.length === (report.data.playlists?.length ?? -1) && pl2.some((p) => p.name === 'Road Trip'), pl2.map((p) => p.name))
   check('restores the queue, shuffle order and settings', r.shuffle && r.order.join() === savedState.order.join() && r.cursor === savedState.cursor && r.priority.join() === savedState.priority.join() && r.history.length === savedState.history.length, { order: [savedState.order, r.order], priority: [savedState.priority, r.priority] })
   void restored
   await shot(win2, '15-restored')

@@ -116,6 +116,24 @@ describe('similarity', () => {
     expect(m.score(1, 2)!.parts.co).toBeUndefined() // 2 never played
   })
 
+  it('counts shared Last.fm tags as online similarity, below Last.fm calling the artists similar', () => {
+    // track 1: artist 100; track 251: artist 125; track 2: artist 100
+    const artistTags = new Map([
+      [100, ['synthpop', 'electronic']],
+      [125, ['electronic', 'ambient']]
+    ])
+    const m = new SimilarityModel({ tracks, artistTags })
+    const tagged = m.score(1, 251)!
+    expect(tagged.parts.online).toBeCloseTo(0.6 / 3)
+    expect(tagged.score).toBeGreaterThan(new SimilarityModel({ tracks }).score(1, 251)!.score)
+    expect(m.score(1, 11)!.parts.online).toBeUndefined() // artist 101 has no tags
+    const artistSimilar = new Map([
+      [100, new Map([[125, 0.9]])],
+      [125, new Map([[100, 0.9]])]
+    ])
+    expect(new SimilarityModel({ tracks, artistTags, artistSimilar }).score(1, 251)!.parts.online).toBeCloseTo(0.9)
+  })
+
   it('returns the top neighbours in order, honouring the filter', () => {
     const m = new SimilarityModel({ tracks, features })
     const n = m.neighbors(1, 12, undefined, (id) => id !== 2)

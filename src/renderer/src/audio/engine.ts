@@ -1,3 +1,4 @@
+import { cleanBands, dbToGain, EQ_FREQUENCIES, EQ_Q, eqPreampDb } from '@shared/core/audioDsp'
 import { mediaUrl } from '../lib/util'
 
 export type EngineEvent = 'play' | 'pause' | 'ended' | 'error' | 'duration' | 'loading' | 'advance' | 'seeked'
@@ -13,6 +14,9 @@ const TICK_MS = 25
 interface Deck {
   name: 'A' | 'B'
   el: HTMLAudioElement
+  /** loudness normalisation for the song on this deck (D158) */
+  norm: GainNode | null
+  normDb: number
   fade: GainNode | null
   trackId: number | null
 }
@@ -21,14 +25,24 @@ export interface NextTrack {
   trackId: number
   /** false for consecutive tracks of an album played in order (D21: albums are meant to flow) */
   allowCrossfade: boolean
+  /** normalisation gain for that song (dB) */
+  gainDb?: number
+}
+
+export interface EqConfig {
+  enabled: boolean
+  bands: number[]
+  preampDb: number
 }
 
 /**
  * Playback engine with two decks for gapless playback and crossfade (ARCHITECTURE §6, D20):
  *
- *   <audio A> → MediaElementSource → fadeA ┐
- *                                          ├→ volume(Gain) → analyser → destination
- *   <audio B> → MediaElementSource → fadeB ┘
+ *   <audio A> → MediaElementSource → normA → fadeA ┐
+ *                                                  ├→ preamp → EQ (10 biquads) → volume → analyser → out
+ *   <audio B> → MediaElementSource → normB → fadeB ┘
+ *
+ * norm = per-song loudness normalisation (ReplayGain or analysed loudness, D158); preamp + EQ = D157.
  *
  * The store tells the engine what comes next (`setNext`). About 20 s before the end the standby deck
  * loads that track; a 25 ms scheduler starts it just before the active deck runs out (or `crossfadeSec`
@@ -41,6 +55,9 @@ export class AudioEngine {
   private active: Deck
   private ctx: AudioContext | null = null
   private volumeNode: GainNode | null = null
+  private preampNode: GainNode | null = null
+  private eqNodes: BiquadFilterNode[] = []
+  private eq: EqConfig = { enabled: false, bands: new Array(EQ_FREQUENCIES.length).fill(0), preampDb: 0 }
   private analyser: AnalyserNode | null = null
   private listeners = new Map<EngineEvent, Set<Listener>>()
   private volume = 0.8
@@ -61,7 +78,7 @@ export class AudioEngine {
     const el = new Audio()
     el.crossOrigin = 'anonymous'
     el.preload = 'auto'
-    const deck: Deck = { name, el, fade: null, trackId: null }
+    const deck: Deck = { name, el, norm: null, normDb: 0, fade: null, trackId: null }
     const ifActive = (fn: () => void) => () => {
       if (deck === this.active) fn()
     }
@@ -98,17 +115,70 @@ export class AudioEngine {
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 2048
     analyser.smoothingTimeConstant = 0.8
-    volume.connect(analyser).connect(ctx.destination)
+    const preamp = ctx.createGain()
+    const eqNodes = EQ_FREQUENCIES.map((f, i) => {
+      const b = ctx.createBiquadFilter()
+      b.type = i === 0 ? 'lowshelf' : i === EQ_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking'
+      b.frequency.value = f
+      if (b.type === 'peaking') b.Q.value = EQ_Q
+      b.gain.value = 0
+      return b
+    })
+    let tail: AudioNode = preamp
+    for (const b of eqNodes) tail = tail.connect(b)
+    tail.connect(volume).connect(analyser).connect(ctx.destination)
     for (const deck of this.decks) {
+      const norm = ctx.createGain()
+      norm.gain.value = dbToGain(deck.normDb)
       const fade = ctx.createGain()
       fade.gain.value = deck === this.active ? 1 : 0
-      ctx.createMediaElementSource(deck.el).connect(fade).connect(volume)
+      ctx.createMediaElementSource(deck.el).connect(norm).connect(fade).connect(preamp)
+      deck.norm = norm
       deck.fade = fade
     }
     this.ctx = ctx
     this.volumeNode = volume
+    this.preampNode = preamp
+    this.eqNodes = eqNodes
     this.analyser = analyser
     this.applyVolume(0)
+    this.applyEq(0)
+  }
+
+  /** Equalizer on/off, band gains (dB) and pre-amp; applied with a short ramp, so dragging is click-free. */
+  setEq(config: EqConfig): void {
+    this.eq = { enabled: config.enabled, bands: cleanBands(config.bands), preampDb: config.preampDb }
+    this.applyEq(0.05)
+  }
+
+  private applyEq(ramp: number): void {
+    if (!this.ctx || !this.preampNode) return
+    const now = this.ctx.currentTime
+    const set = (p: AudioParam, v: number): void => {
+      p.cancelScheduledValues(now)
+      p.setValueAtTime(p.value, now)
+      if (ramp > 0) p.linearRampToValueAtTime(v, now + ramp)
+      else p.setValueAtTime(v, now)
+    }
+    this.eqNodes.forEach((b, i) => set(b.gain, this.eq.enabled ? this.eq.bands[i] : 0))
+    set(this.preampNode.gain, dbToGain(eqPreampDb(this.eq.enabled, this.eq.bands, this.eq.preampDb)))
+  }
+
+  /** Normalisation gain for a song, on whichever deck holds it (now, or when it is loaded). */
+  setTrackGain(trackId: number, db: number): void {
+    for (const deck of this.decks) if (deck.trackId === trackId) this.setNorm(deck, db, deck.el.paused ? 0 : 0.25)
+    if (this.next?.trackId === trackId) this.next = { ...this.next, gainDb: db }
+  }
+
+  private setNorm(deck: Deck, db: number, ramp: number): void {
+    deck.normDb = db
+    if (!this.ctx || !deck.norm) return
+    const g = deck.norm.gain
+    const now = this.ctx.currentTime
+    g.cancelScheduledValues(now)
+    g.setValueAtTime(g.value, now)
+    if (ramp > 0) g.linearRampToValueAtTime(dbToGain(db), now + ramp)
+    else g.setValueAtTime(dbToGain(db), now)
   }
 
   on(event: EngineEvent, fn: Listener): () => void {
@@ -155,7 +225,7 @@ export class AudioEngine {
     if (!same && this.standby.trackId != null && this.standby !== this.fadingOut?.deck) this.clearDeck(this.standby)
   }
 
-  async load(trackId: number, opts: { autoplay: boolean; startMs?: number }): Promise<void> {
+  async load(trackId: number, opts: { autoplay: boolean; startMs?: number; gainDb?: number }): Promise<void> {
     this.ensureGraph()
     this.finishFade()
     const sb = this.standby
@@ -173,6 +243,7 @@ export class AudioEngine {
       old.el.src = mediaUrl(trackId)
       this.setGain(old, 1, 0)
     }
+    if (opts.gainDb != null) this.setNorm(this.active, opts.gainDb, 0)
     const deck = this.active
     if (opts.startMs) {
       const start = opts.startMs / 1000
@@ -246,6 +317,7 @@ export class AudioEngine {
     const sb = this.standby
     if (remaining <= PRELOAD_LEAD_S && sb.trackId !== this.next.trackId && sb !== this.fadingOut?.deck) {
       sb.trackId = this.next.trackId
+      this.setNorm(sb, this.next.gainDb ?? 0, 0)
       sb.el.src = mediaUrl(this.next.trackId)
       sb.el.load()
       return
@@ -347,7 +419,10 @@ export class AudioEngine {
       standbyTrack: this.standby.trackId,
       standbyReady: this.standby.el.readyState,
       next: this.next?.trackId ?? null,
-      fading: !!this.fadingOut
+      fading: !!this.fadingOut,
+      gainDb: this.active.normDb,
+      eq: this.eq.enabled ? this.eqNodes.map((b) => Math.round(b.gain.value * 10) / 10) : null,
+      preamp: this.preampNode ? Math.round(this.preampNode.gain.value * 1000) / 1000 : null
     }
   }
 }

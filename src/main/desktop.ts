@@ -38,6 +38,8 @@ export interface DesktopOptions {
   send(cmd: PlayerCommand): void
   /** setting: hide to the tray instead of quitting when the window is closed */
   closeToTray(): boolean
+  /** something else handles this close (the mini player goes back to the full window) */
+  interceptsClose?(): boolean
 }
 
 export class DesktopIntegration {
@@ -65,6 +67,7 @@ export class DesktopIntegration {
   /** Hook a (new) main window: close-to-tray and re-applying the thumbar after show/restore. */
   attach(win: BrowserWindow): void {
     win.on('close', (e) => {
+      if (this.opts.interceptsClose?.()) return
       if (this.hidesOnClose()) {
         e.preventDefault()
         win.hide()

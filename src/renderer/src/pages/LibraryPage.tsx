@@ -1,11 +1,12 @@
-import { ChevronRight, Folder as FolderIcon, FolderOpen, HardDrive } from 'lucide-react'
+import { ChevronRight, FileUp, Folder as FolderIcon, FolderOpen, HardDrive, ListMusic, Plus, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { sortKey } from '@shared/core/normalize'
 import { t, type MessageKey } from '@shared/i18n'
 import type { AlbumRow, TrackRow } from '@shared/types'
-import { AlbumCard, ArtistCard, VirtualGrid } from '../components/cards/Cards'
-import { PlayButton, Pill } from '../components/common/controls'
+import { AlbumCard, ArtistCard, PlaylistCard, VirtualGrid } from '../components/cards/Cards'
+import { Button, PlayButton, Pill } from '../components/common/controls'
+import { createPlaylist, openImport, openSmartEditor, usePlaylists } from '../stores/playlists'
 import { TrackList, type SortKey, type SortState } from '../components/tracks/TrackList'
 import { genreColor } from '../lib/genreColor'
 import { useLibrary } from '../stores/library'
@@ -13,6 +14,7 @@ import { usePlayer } from '../stores/player'
 import { EmptyState, GridSkeleton, ListSkeleton } from './common'
 
 const TABS: { tab: string; key: MessageKey }[] = [
+  { tab: 'playlists', key: 'playlists.title' },
   { tab: 'songs', key: 'library.songs' },
   { tab: 'albums', key: 'library.albums' },
   { tab: 'artists', key: 'library.artists' },
@@ -39,7 +41,9 @@ export function LibraryPage() {
           ))}
         </div>
       </div>
-      {status !== 'ready' ? (
+      {tab === 'playlists' ? (
+        <PlaylistsTab />
+      ) : status !== 'ready' ? (
         tab === 'songs' || tab === 'folders' ? <ListSkeleton /> : <GridSkeleton />
       ) : count === 0 ? (
         <EmptyState icon={<FolderOpen className="h-9 w-9" />} title={scanning ? t('library.scanning') : t('library.empty')}>
@@ -139,6 +143,44 @@ function AlbumsTab() {
         ))}
       </div>
       <VirtualGrid items={sorted} getKey={(a) => a.id} render={(a) => <AlbumCard album={a} />} />
+    </div>
+  )
+}
+
+/* ───────── Playlists ───────── */
+function PlaylistsTab() {
+  const list = usePlaylists((s) => s.list)
+  const ready = usePlaylists((s) => s.ready)
+  const navigate = useNavigate()
+  const create = async (): Promise<void> => {
+    const p = await createPlaylist({})
+    navigate(`/playlist/${p.id}`)
+  }
+  return (
+    <div className="px-4 md:px-5" data-testid="library-playlists">
+      <div className="mb-4 flex flex-wrap gap-2 px-4">
+        <Button variant="secondary" onClick={() => void create()} data-testid="new-playlist">
+          <Plus className="h-4 w-4" />
+          {t('playlists.newPlaylist')}
+        </Button>
+        <Button variant="secondary" onClick={() => openSmartEditor()}>
+          <Sparkles className="h-4 w-4" />
+          {t('playlists.newSmart')}
+        </Button>
+        <Button variant="secondary" onClick={openImport} data-testid="open-import">
+          <FileUp className="h-4 w-4" />
+          {t('playlists.importFiles')}
+        </Button>
+      </div>
+      {!ready ? (
+        <GridSkeleton count={5} />
+      ) : list.length === 0 ? (
+        <EmptyState icon={<ListMusic className="h-9 w-9" />} title={t('playlists.empty')}>
+          <p className="max-w-md text-sm text-muted">{t('playlists.emptyHint')}</p>
+        </EmptyState>
+      ) : (
+        <VirtualGrid items={list} getKey={(p) => p.id} render={(p) => <PlaylistCard playlist={p} />} />
+      )}
     </div>
   )
 }

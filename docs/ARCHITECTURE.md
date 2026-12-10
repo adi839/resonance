@@ -237,36 +237,23 @@ CREATE TABLE playlists (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('manual','smart')),
   rules_json TEXT,                                      -- smart playlists: {match:'all'|'any', rules:[...], limit, sort}
-  custom_cover_hash TEXT,                               -- NULL → 2×2 collage generated from first 4 albums
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  custom_cover_hash TEXT,                               -- NULL → 2×2 collage of the first 4 covers
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  source TEXT                                           -- migration 6: spotify|csv|m3u|text for imported lists
 );
-CREATE TABLE playlist_tracks (
-  id INTEGER PRIMARY KEY,                               -- allows duplicates of the same track
-  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-  track_id INTEGER NOT NULL REFERENCES tracks(id),
-  rank TEXT NOT NULL,                                   -- fractional index → O(1) reorder
-  added_at INTEGER NOT NULL
-);
-CREATE INDEX playlist_tracks_order ON playlist_tracks(playlist_id, rank);
-
--- Playlist import (added by an M7 migration; metadata only — no audio is ever downloaded)
-CREATE TABLE playlist_sources (
-  playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
-  service TEXT NOT NULL CHECK (service IN ('spotify','youtube','file')),
-  external_id TEXT,                                     -- Spotify playlist id / YouTube playlist id
-  source_label TEXT,                                    -- "Spotify", "YouTube Music", file name
-  imported_at INTEGER NOT NULL, refreshed_at INTEGER
-);
-CREATE TABLE playlist_import_items (
+-- migration 6 (M7, D159): an entry remembers what the song was, so a song that isn't in the library
+-- (imported, or its file went away) keeps its place as a placeholder and fills in when a file matches
+CREATE TABLE playlist_entries (
   id INTEGER PRIMARY KEY,
   playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-  position INTEGER NOT NULL,                            -- order in the source playlist
-  title TEXT NOT NULL, artist TEXT, album TEXT, duration_ms INTEGER, isrc TEXT, external_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('matched','review','missing','ignored')),
-  track_id INTEGER REFERENCES tracks(id),               -- set when matched / accepted
-  confidence REAL
+  pos INTEGER NOT NULL,                                 -- renumbered on reorder (≤ 10,000 entries)
+  track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,   -- NULL = placeholder
+  title TEXT NOT NULL, artist TEXT, album TEXT, duration_ms INTEGER, isrc TEXT,
+  added_at INTEGER NOT NULL
 );
-CREATE INDEX playlist_import_open ON playlist_import_items(playlist_id, status) WHERE status IN ('review','missing');
+CREATE INDEX playlist_entries_order ON playlist_entries(playlist_id, pos);
+CREATE INDEX playlist_entries_track ON playlist_entries(track_id);
+CREATE INDEX playlist_entries_missing ON playlist_entries(playlist_id) WHERE track_id IS NULL;
 -- same migration: tracks.isrc TEXT (read from tags) + index, for exact matches when the source has ISRCs
 
 -- ───────── Lyrics ─────────
@@ -323,6 +310,14 @@ CREATE TABLE external_similar (
 CREATE TABLE external_tags (
   source TEXT NOT NULL, kind TEXT NOT NULL, entity_id INTEGER NOT NULL, tag TEXT NOT NULL, weight REAL NOT NULL,
   PRIMARY KEY (source, kind, entity_id, tag)
+) WITHOUT ROWID;
+-- migration 7 (M7): when an album / artist was last looked up online, so "nothing found" isn't asked again
+-- for 30 days ("error": 7). Cleared with the cache.
+CREATE TABLE online_lookups (
+  kind TEXT NOT NULL,                                   -- cover-album | lastfm-artist
+  entity_id INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('found','none','error')), looked_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, entity_id)
 ) WITHOUT ROWID;
 
 -- ───────── App state ─────────
@@ -427,26 +422,22 @@ interface ResonanceApi {
     refetch(trackId: number): Promise<LyricsResult>;                 // "Search again": skips the caches, asks LRCLIB
     setOffset(trackId: number, ms: number): Promise<void>;           // −60…+60 s; saving .lrc files is a setting (D134)
   };
-  playlists: {
-    list(): Promise<PlaylistRow[]>;  get(id: number): Promise<PlaylistDetail>;
-    create(name: string, trackIds?: number[]): Promise<number>;
-    createSmart(name: string, rules: SmartRules): Promise<number>;
-    update(id: number, patch: { name?: string; description?: string; rules?: SmartRules }): Promise<void>;
-    remove(id: number): Promise<void>;
-    addTracks(id: number, trackIds: number[], at?: number): Promise<void>;
+  playlists: {                                                     // M7, §5.9
+    list(): Promise<PlaylistSummary[]>;  get(id: number): Promise<PlaylistDetail | null>;
+    create(input: PlaylistCreate): Promise<PlaylistSummary>;         // manual (optionally with songs) or smart
+    update(id: number, patch: PlaylistPatch): Promise<void>;         // name, description, rules
+    delete(id: number): Promise<void>;
+    addTracks(id: number, trackIds: number[]): Promise<AddResult>;   // at the end; songs already there are skipped
     removeEntries(id: number, entryIds: number[]): Promise<void>;
-    move(id: number, entryId: number, toIndex: number): Promise<void>;
-    setCover(id: number): Promise<void> /* file dialog */;  clearCover(id: number): Promise<void>;
-    importM3U(): Promise<{ id: number; matched: number; missing: string[] } | null>;
+    moveEntries(id: number, entryIds: number[], beforeEntryId: number | null): Promise<void>;
+    chooseCover(id: number): Promise<boolean> /* file dialog */;  clearCover(id: number): Promise<void>;
+    exportM3u(id: number): Promise<M3uExportResult | null> /* save dialog, .m3u8 */;
     // playlist import (§5.8): reads song lists only, never audio
-    importFromFile(): Promise<ImportSummary[] | null> /* file dialog: Spotify data export JSON, CSV, M3U, TXT */;
-    importFromLink(url: string): Promise<ImportSummary>;            // public/unlisted YouTube (Music) or Spotify link
-    spotify: { connect(): Promise<void>; disconnect(): Promise<void>; status(): Promise<{ connected: boolean }>;
-               listPlaylists(): Promise<ExternalPlaylist[]>; import(ids: string[]): Promise<ImportSummary[]> };
-    importReview(id: number): Promise<ImportItem[]>;                 // review + missing items with candidates
-    resolveImportItem(itemId: number, trackId: number | null): Promise<void>;   // null = ignore
-    refreshImport(id: number): Promise<ImportSummary>;               // re-read the source, keep manual choices
-    exportM3U(id: number): Promise<string | null>;
+    importFiles(): Promise<ImportPreview | null> /* file dialog: Spotify data JSON, CSV, M3U, TXT → matched in the worker */;
+    importCommit(playlists: ImportCommitPlaylist[]): Promise<number[]>;   // after the review step
+    previewRules(rules: SmartRules): Promise<RulesPreview>;          // live count while editing a smart playlist
+    containing(trackId: number): Promise<number[]>;                  // marks "already there" in Add to playlist
+    onChanged(cb: (list: PlaylistSummary[]) => void): Unsubscribe;
   };
   search: { query(q: string): Promise<SearchResults> };            // ids by kind + top hit + tookMs (M3)
   settings: {
@@ -455,12 +446,13 @@ interface ResonanceApi {
   };
   features: { status(): Promise<FeatureProgress>; onProgress(cb: (p: FeatureProgress) => void): Unsubscribe };
   app: {
-    toggleMiniPlayer(): void;  setAlwaysOnTop(on: boolean): void;  windowControl(a: 'min'|'max'|'close'): void;
-    cache: { size(): Promise<CacheSize>; clear(what: ('covers'|'http'|'lyrics'|'features')[]): Promise<void> };
-    power: { onBatteryChanged(cb: (onBattery: boolean) => void): Unsubscribe };
-    version(): Promise<string>;
+    version(): Promise<string>;  platform: string;
     showInFolder(trackId: number): Promise<void>;                    // Explorer, file selected
+    openStore(store: StoreId, query: string): Promise<void>;         // Find in store: fixed search URLs, on a click
+    storage(): Promise<StorageUsage>;  clearCache(): Promise<ClearCacheResult>;   // Settings → Storage (§5.11)
   };
+  online: { status(): Promise<OnlineStatus>; onStatus(cb: (s: OnlineStatus) => void): Unsubscribe };  // §5.10
+  window: { setMini(on: boolean): Promise<void>; isMini(): Promise<boolean>; onMini(cb: (mini: boolean) => void): Unsubscribe };
 }
 ```
 
@@ -616,12 +608,12 @@ read; Resonance never downloads audio and never calls download tools.**
   - **CSV** with a header row (e.g. Exportify-style `Track Name, Artist Name(s), Album Name, Duration (ms), ISRC`);
     columns detected by header name.
   - **M3U/M3U8** `#EXTINF` lines and **plain text** `Artist - Title` lines.
-  - **Spotify account** (optional, online): Web API with the user's own Client ID, OAuth PKCE in the system
+  - *Postponed (D161):* **Spotify account** (optional, online): Web API with the user's own Client ID, OAuth PKCE in the system
     browser, loopback redirect `http://127.0.0.1:<port>/callback`, read-only scopes
     `playlist-read-private playlist-read-collaborative`, `GET /playlists/{id}/items` (paged). Spotify's
     Development Mode rules (Feb 2026) apply: the Client ID owner needs Premium, at most 5 users, and only
     playlists the user owns or collaborates on are readable. Re-check the API before building (M7).
-  - **YouTube Music / YouTube links** (optional, online): YouTube Data API v3 with the user's own API key,
+  - *Postponed (D161):* **YouTube Music / YouTube links** (optional, online): YouTube Data API v3 with the user's own API key,
     `playlistItems.list` (50 items per call), public/unlisted playlists. Video titles are cleaned with the
     filename parser (§5.5); an `Artist - Topic` channel name gives the artist.
 - **Normalisation**: §normalize + strip junk (`(Official Video)`, `[Lyrics]`, `- Remastered 2011`,
@@ -629,33 +621,84 @@ read; Resonance never downloads audio and never calls download tools.**
   demo, edit, extended): a studio track never silently stands in for a live one.
 - **Score** (0–1): ISRC equal → 1. Otherwise title similarity (trigram Dice on normalised titles)
   × artist agreement (any credited artist matches) + duration term (±3 s bonus, > 15 s penalty)
-  + small album bonus. Candidates come from the M3 search index, so matching 1,000 items takes well
-  under a second.
-- **Thresholds**: ≥ 0.85 matched automatically · 0.60–0.85 → **review** (best 3 candidates shown) ·
-  < 0.60 → **missing**. Manual choices are kept across refreshes.
-- **Missing items stay in the playlist** as greyed placeholders at their position. After every scan the
-  matcher re-runs over open items of all imported playlists, so a song appears as soon as its file is
-  added to a watched folder.
-- **Find in store**: the missing list offers search links (Bandcamp, Qobuz, 7digital, Apple Music,
-  Amazon Music) opened in the browser, plus "Copy list". No scraping, no affiliate links.
-- Network calls go through NetClient (online switch, timeouts, rate limits, cache). The Spotify refresh
-  token and YouTube API key are stored with Electron `safeStorage` (DPAPI on Windows), never in plain JSON.
+  + small album bonus. A title similarity below 0.7 caps the score at 0.55, so another song by the same
+  artist is never offered (D162). The matcher (`main/services/playlistMatcher.ts`) runs in the analytics
+  worker and indexes the library once per run (ISRC, path, exact titles, title words, artists), so a large
+  import never touches the UI thread.
+- **Thresholds**: ≥ 0.85 matched automatically · 0.60–0.85 → **review** (the user picks a candidate or
+  leaves the song missing) · < 0.60 → **missing**.
+- **Missing items stay in the playlist** as placeholders at their position (§5.9). After every scan the
+  matcher re-runs over the placeholders of all playlists, so a song appears as soon as its file is added
+  to a watched folder.
+- **Find in store**: a placeholder's menu offers search links (Bandcamp, Qobuz, 7digital, Apple Music,
+  Amazon Music) opened in the browser on a click. No scraping, no affiliate links.
+- File import makes no network calls. When the account/API paths are added, their calls go through
+  NetClient and their credentials are stored with Electron `safeStorage` (DPAPI on Windows, D79).
+
+### 5.9 Playlists and smart playlists (`main/services/playlists.ts`, `main/services/smartRules.ts`)
+- **Manual** playlists are `playlist_entries` rows in `pos` order (≤ 10,000). Adding skips songs already in
+  the list (`AddResult` says how many); moving renumbers the entries; a custom picture is stored like any
+  cover (`CoverStore.storeImage`, source `custom`), otherwise the art is a 2×2 collage of the first covers.
+- **Placeholders** are entries with `track_id IS NULL`, i.e. imported songs you don't have; the entry's own
+  title, artist, album, length and ISRC describe them. After each scan main asks the analytics worker to
+  match them (`matchPlaceholders`) and fills those that match (ISRC, path, or ≥ 0.85). A song whose file goes
+  away keeps its entry: tracks are soft-deleted and moves are detected (D17), and `ON DELETE SET NULL` turns
+  an entry into a placeholder if a track row is ever removed.
+- **Smart** playlists store `SmartRules` in `rules_json`. `compileRules` turns them into one parameterised
+  `SELECT` over tracks, albums, play stats, audio features (BPM) and likes: text rules use the `*_norm`
+  columns, artists and genres use `EXISTS`, "not in the last N days" includes NULL, and the order/limit come
+  last ("Random" orders by a hash seeded with the day). A smart playlist is evaluated when opened; sidebar
+  counts are cached for 60 s; the editor shows a live count (`previewRules`).
+- **Export** (`toM3u`): `#EXTM3U` + `#EXTINF:<secs>,<artist> - <title>` + absolute path per song, CRLF,
+  UTF-8; placeholders are counted, not written.
+- Every change broadcasts `playlists:changed` with the summaries; the renderer store feeds the sidebar, the
+  Library "Playlists" tab, search and the "Add to playlist" menus.
+
+### 5.10 Online enrichment (`main/services/enrichment.ts`, `main/net/coverArt.ts`, `main/net/lastfm.ts`)
+Two background jobs, both behind the online master switch. They start 20 s after launch, after every scan
+and when the online settings change, never while a scan runs, and report their state (`online:status`,
+throttled to 500 ms) to Settings.
+- **Covers** (D169): albums with no cover and present songs (≤ 1,000 per run, skipping ones looked up in the
+  last 30 days) → MusicBrainz `release-group/?query=releasegroup:"…" AND artist:"…"` → `pickReleaseGroup` →
+  Cover Art Archive `release-group/<id>/front-500` (`NetClient.getBytes`: `image/*`, ≤ 10 MB) →
+  `CoverStore.storeImage(…, 'caa')` → `albums.cover_id`, and the album artist's picture when they have none.
+  The album's songs are announced as `library:changed { updated }` in batches of 50. A rescan keeps a `caa`
+  cover unless the files bring their own (`albumCoverYear`).
+- **Last.fm** (D168): artists by plays (≤ 2,000) → `artist.getSimilar` (limit 100, autocorrect) +
+  `artist.getTopTags` → `external_similar` / `external_tags` (source `lastfm`), replacing the artist's old
+  rows in one transaction. kv `external.version` is bumped every 25 artists and at the end; the recommender
+  rebuilds its similarity model when it changes (artist similarity and shared tags × 0.6 form the
+  "online" part of D39).
+- **Failures**: offline → the run stops and nothing is remembered; 429/503 with Retry-After → the job
+  sleeps (≤ 10 min); a key Last.fm rejects (error 10/26 or HTTP 403) → `invalidKey` until the key changes;
+  anything else marks the item `error` in `online_lookups` (asked again after 7 days).
+
+### 5.11 Storage (`main/services/storage.ts`)
+- `usage()`: the cover files (`<sha1>_<size>.webp`) in the covers folder, an estimate of online data
+  (`http_cache`, lyrics from LRCLIB and "not found" markers, Last.fm rows, lookups) and the database + WAL.
+- `clear()` (D170): one transaction deletes the online data and the cover rows nothing uses (no track,
+  album, artist or playlist); their files are deleted, and so are files that have no row. `CoverStore.store`
+  re-checks that a cover row still exists before reusing a hash it saw earlier.
 
 ---
 
 ## 6. Audio engine (renderer, `renderer/src/audio/`)
 
 ```
-<audio A> → MediaElementSource → fadeA(Gain) → rgA(Gain) ┐
-                                                           ├→ preamp(Gain) → EQ: 10×Biquad (31 Hz lowshelf … 16 kHz highshelf, peaking between)
-<audio B> → MediaElementSource → fadeB(Gain) → rgB(Gain) ┘    → volume(Gain) → limiter(DynamicsCompressor) → analyser → destination
+<audio A> → MediaElementSource → normA(Gain) → fadeA(Gain) ┐
+                                                             ├→ preamp(Gain) → EQ: 10×Biquad (31 Hz lowshelf … 16 kHz highshelf, peaking Q 1.41 between)
+<audio B> → MediaElementSource → normB(Gain) → fadeB(Gain) ┘    → volume(Gain) → analyser → destination
 ```
 **Built in M2:** both decks, their fade gains, volume and analyser (`deck → fade → volume → analyser`), the
 pre-load, the 25 ms scheduler, gapless hand-over (standby started 35 ms early under a 10 ms micro-fade) and
-equal-power crossfade (driven by `playback.crossfadeSec`, default 0; its UI comes in M7). The store calls
+equal-power crossfade (driven by `playback.crossfadeSec`, default 0; its slider is in Settings → Playback since M7). The store calls
 `engine.setNext({ trackId, allowCrossfade })` after every queue change; the engine emits `advance` after a
-hand-over and `ended` when the standby wasn't ready (the store then loads the next track). ReplayGain, pre-amp,
-EQ and the limiter are added in M7.
+hand-over and `ended` when the standby wasn't ready (the store then loads the next track).
+**Added in M7:** each deck's normalisation gain (`setNext({ trackId, allowCrossfade, gainDb })`, from
+`normalizationGainDb`, D158), the pre-amp and the 10-band EQ (D157). There is **no limiter**: the pre-amp
+leaves headroom for the largest EQ boost and normalisation never boosts past a tagged peak, so the chain
+can't push a full-scale song into clipping; with the EQ off every band and the pre-amp are at unity.
+`allowCrossfade` is false between songs of one album played in order (D164).
 - `engine.ts` is a state machine that tracks the **active** and **standby** decks. It:
   - pre-loads the next track ~20 s before the end;
   - runs a 25 ms scheduler to start the standby deck early;
@@ -748,11 +791,13 @@ EQ and the limiter are added in M7.
 - Media keys: through SMTC/mediaSession by default; the `globalShortcut` fallback is an opt-in setting.
 - Battery state: the renderer reads `navigator.getBattery()` directly (visualizer, cover drift); `powerMonitor`
   remains the plan for main-side throttling (analysis, M6).
-- Mini-player:
-  - a frameless, `alwaysOnTop` window with `backgroundMaterial: 'acrylic'`, 360×132 (expands to 360×360
-    with cover);
-  - the main window hides while it shows;
-  - state arrives via the `player.broadcast` relay, and commands go back via `player.onCommand`.
+- Mini player (`main/miniPlayer.ts`, D167): the main window itself switches to a compact mode, so the one
+  audio engine keeps playing with no hand-over. Entering: the renderer swaps to `MiniPlayer` first; 60 ms
+  later main saves the normal bounds, sets the size limits (240×220–640×640), moves the window to its
+  remembered place (or the bottom-right of the work area), sets `setAlwaysOnTop(true, 'floating')` and
+  shrinks the caption-button overlay to 32 px. Leaving runs the same steps backwards, main first and the
+  renderer 60 ms later. In mini mode the window's close button returns to the full window; the bounds are
+  saved in kv `ui.miniBounds` and checked against the connected screens.
 
 ---
 
@@ -760,41 +805,40 @@ EQ and the limiter are added in M7.
 
 ```
 resonance/
-├─ docs/                     RESEARCH.md · ARCHITECTURE.md · DECISIONS.md
-├─ resources/                icon.ico · icon.png · tray/ · thumbar/ (16 px + @2x PNGs)
-├─ electron.vite.config.ts   electron-builder.yml   package.json   tsconfig.*.json
-├─ tailwind.config.ts        postcss.config.js      vitest.config.ts
+├─ docs/       BRIEF.md · RESEARCH.md · ARCHITECTURE.md · DECISIONS.md
+├─ build/      icon.ico · icon.png (tray and thumbar icons are drawn from SVG at startup)
+├─ scripts/    make-fixtures.mjs · make-icon.mjs · smoke.mjs (end-to-end) · scale.mjs (20,000 songs)
+├─ electron.vite.config.ts  electron-builder.yml  package.json  tsconfig.*.json  vitest.config.mts
 └─ src/
-   ├─ shared/                        # pure TS, no Electron/DOM imports
-   │  ├─ ipc/contract.ts  types.ts  channels.ts
-   │  ├─ core/  queue.ts  shuffle.ts  rng.ts  playClassifier.ts  lrc.ts  filenameParser.ts
-   │  │         artists.ts  normalize.ts  smartRules.ts  m3u.ts  fractionalIndex.ts
-   │  │         recommender/ affinity.ts  cooccurrence.ts  similarity.ts  kmeans.ts  mixes.ts  radio.ts
+   ├─ shared/                      # pure TS, no Electron/DOM imports
+   │  ├─ ipc/contract.ts           # every channel, request and event type
+   │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts
+   │  ├─ core/  queue  shuffle  playClassifier  lrc  filenameParser  artists  normalize  fuzzy  palette  color
+   │  │         spectrum  audioFeatures  audioDsp  audioFormats  listenClock  localTime  playlistMatch  importParsers
+   │  │         recommender/ affinity  cooccurrence  similarity  kmeans  mixes  radio
    │  └─ i18n/  en.ts  index.ts
    ├─ main/
-   │  ├─ index.ts  windows.ts  tray.ts  thumbar.ts  mediaKeys.ts  power.ts  menu.ts
-   │  ├─ protocol/  media.ts (Range)  cover.ts
-   │  ├─ db/  connection.ts  migrate.ts  migrations/001_init.sql …  repos/*.ts
-   │  ├─ ipc/  router.ts  handlers/{library,player,history,stats,feedback,recs,lyrics,playlists,search,settings,app}.ts
-   │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  playlistImport.ts  lyrics.ts
-   │  │             settings.ts  covers.ts  features.ts  wrappedExport.ts
-   │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts  spotify.ts  youtube.ts
-   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender)
-   ├─ preload/  index.ts  analysis.ts
+   │  ├─ index.ts (wiring)  windows.ts  desktop.ts (tray, thumbar, media keys)  miniPlayer.ts  protocol.ts  paths.ts
+   │  ├─ db/  connection.ts  migrations.ts  libraryRepo.ts  searchIndex.ts
+   │  ├─ ipc/  router.ts  schemas.ts (zod)
+   │  ├─ scan/  scanner.ts  walk.ts  metadata.ts  covers.ts  writer.ts  messages.ts   (inside the scanner worker)
+   │  ├─ services/  folders  watcher  scannerController  settings  playerState  history  stats  analytics  search
+   │  │             lyrics  lyricsLocal  feedback  features  recommender  playlists  smartRules  playlistMatcher
+   │  │             enrichment  storage
+   │  ├─ net/  netClient.ts (online switch, queue per host, timeouts, cache)  lrclib.ts  coverArt.ts  lastfm.ts
+   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender, playlist matching)
+   ├─ preload/  index.ts (window.resonance)  analysis.ts (analysis window only)
    └─ renderer/
-      ├─ index.html  mini.html  analysis.html
+      ├─ index.html  analysis.html  analysis/main.ts (hidden analysis window)
       └─ src/
-         ├─ main.tsx  App.tsx  routes.tsx
-         ├─ audio/  engine.ts  graph.ts  deck.ts  crossfade.ts  replaygain.ts  eq.ts  visualizer.ts  mediaSession.ts
-         ├─ stores/  player.ts  queue.ts  library.ts  ui.ts  settings.ts
-         ├─ pages/   home/ search/ library/ album/ artist/ playlist/ liked/ stats/ wrapped/ nowplaying/ settings/ onboarding/
-         ├─ components/  layout/ (Sidebar, PlayerBar, RightPanel)  tracks/ (VirtualTrackList, TrackRow, EqBars)
-         │               cards/  lyrics/  queue/  charts/  common/ (Skeleton, ContextMenu, Kbd, Toast …)
-         ├─ theme/  tokens.css  dynamicColor.ts  contrast.ts
-         ├─ hooks/  useShortcuts.ts  useDynamicColor.ts  useBattery.ts
-         ├─ mini/   MiniApp.tsx
-         └─ analysis/  main.ts   (hidden analysis window: fetch → decode → extractFeatures)
-tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
+         ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
+         ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
+         ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui
+         ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
+         ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
+         │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  common/
+         └─ lib/  dynamicColor  format  shortcuts  theme  stats  genreColor  util
+tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 ```
 
 ---
@@ -811,10 +855,10 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
   - the LRC parser;
   - the filename parser;
   - the artist splitter;
-  - smart-playlist rules;
-  - M3U round trip;
   - playlist import: parsers (Spotify export JSON, CSV header detection, M3U, text) and the matcher
-    (junk stripping, version words, ISRC, duration tolerance, thresholds) on a fixture of tricky pairs.
+    (junk stripping, version words, ISRC, duration tolerance, thresholds, "another song by the same
+    artist") on a fixture of tricky pairs; `BENCH=1` times a large import (M7);
+  - EQ presets, pre-amp headroom and loudness normalisation (`audioDsp.test.ts`, M7).
   - fuzzy matching (OSA distance, score order, typo limits), colour contrast (WCAG ratios, lightness search,
     AA in both themes), visualizer bands (log spacing, smoothing) — added in M3.
   - listen clock (seeks, sleep, throttled timers), history logging (sessions, clamping, classification,
@@ -823,14 +867,22 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
   - lyrics (M5): NetClient (pacing, timeouts, Retry-After, cache, offline) and the LRCLIB client
     (`main/net/*.test.ts`); the lyrics service against real ID3 files built by the test (source order,
     caching per file version, retries, offline, offsets, `.lrc` saving, dedupe); lyrics search.
+  - playlists (M7, against the real migrations): entries, placeholders and their filling, reorder, smart
+    rules (text, numbers, dates, likes, any/all, order and limit, sanitising rules from outside), M3U8 export; the Last.fm and MusicBrainz / Cover Art Archive
+    clients (key checks, parsing, strict album match), online enrichment (covers applied once, Last.fm
+    links and tags, a rejected key, offline) and Clear cache (what goes, what stays).
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
 - A synthetic library generator (20k fake tracks) drives perf checks for list scrolling, search latency
   and scan diffing.
 - `scripts/smoke.mjs` drives the built app end to end (onboarding, library, playback, Now Playing, history,
-  lyrics, restart). Since M5 it serves a mock LRCLIB on localhost; `RESONANCE_LRCLIB_URL` is honoured only
-  with `RESONANCE_TEST_HOOKS`, so no test reaches lrclib.net. `scripts/scale.mjs` checks 20k tracks.
+  lyrics, recommendations, playlists and import, settings, online covers and Last.fm, storage, mini player,
+  restart: 171 checks). It serves mock LRCLIB, MusicBrainz, Cover Art Archive and Last.fm servers on
+  localhost; their `RESONANCE_*_URL` overrides are honoured only with `RESONANCE_TEST_HOOKS`, so no test
+  reaches a real service. `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
+  `scripts/scale.mjs` checks 20k tracks (scan, scroll, search, recommendations, playlists, import), and
+  `scripts/screenshots.mjs` retakes the README screenshots.
 - ESLint + Prettier, and `tsc --noEmit` per process project.
 
 ---
@@ -863,5 +915,5 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 | M3 | dynamic colour, Now Playing full-screen, visualizer, animations, skeletons, search (FTS5 + trigram + fuzzy), shortcuts sheet |
 | M4 ✓ | play classifier (+tests), history/sessions, stats page, Wrapped + export; analytics worker; search popularity boost |
 | M5 ✓ | LRC parser (+tests), NetClient + LRCLIB client, lyrics service (sidecar/embedded/LRCLIB, cache, retries), scan-time local lyrics, lyrics view (panel + Now Playing), offset adjuster, lyrics search (`lyrics_fts`), Online settings |
-| M6 | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
-| M7 | playlists + smart playlists + M3U, **playlist import from Spotify / YouTube Music (song lists only, matched to local files; §5.8)**, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |
+| M6 ✓ | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
+| M7 ✓ | playlists + smart playlists + placeholders + M3U8 export (§5.9), **file-based playlist import** (Spotify data, CSV, M3U, text; song lists only, matched to local files; §5.8; account/API import postponed, D161), settings completed (playback, online, desktop, storage), EQ / crossfade / normalisation, mini player, MusicBrainz + Cover Art Archive covers and Last.fm similar artists (§5.10), storage and Clear cache (§5.11), README; NSIS packaging since 0.5.0 |

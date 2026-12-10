@@ -5,7 +5,8 @@ import type { DB } from '../db/connection'
  * and is rate-limited; the app must work 100% offline"):
  * - the online master switch: off → `OfflineError` before anything leaves the machine (cached answers
  *   are still served, they are local data);
- * - per-host pacing: one request at a time, starts spaced by the host's interval (LRCLIB 350 ms, MB/CAA 1 s);
+ * - per-host pacing (host = name and port): one request at a time, starts spaced by the host's interval
+ *   (LRCLIB 350 ms, MB/CAA 1 s, Last.fm 500 ms);
  * - an 8 s timeout (AbortController);
  * - 429 / 503 honour `Retry-After`: the host is blocked until then and callers fail fast instead of queueing;
  * - `http_cache` with a TTL chosen per status by the caller; identical requests in flight share one fetch.
@@ -36,6 +37,13 @@ export interface NetResponse<T> {
   cached: boolean
 }
 
+export interface BytesResponse {
+  status: number
+  /** null for a 404 */
+  data: Buffer | null
+  type: string | null
+}
+
 export interface GetOptions {
   /** how long to keep an answer with this status (ms); 0 = don't cache it. Only 2xx and 404 are ever cached. */
   ttl: (status: number) => number
@@ -47,7 +55,7 @@ export interface GetOptions {
 export type FetchFn = (
   url: string,
   init: { headers: Record<string, string>; signal: AbortSignal }
-) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>
+) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string>; arrayBuffer?(): Promise<ArrayBuffer> }>
 
 export interface NetClientOptions {
   fetch: FetchFn
@@ -61,6 +69,8 @@ export interface NetClientOptions {
 }
 
 export const DEFAULT_TIMEOUT_MS = 8000
+/** the largest download accepted (cover images are ~100 KB) */
+export const MAX_BYTES = 10 * 1024 * 1024
 export const HOST_INTERVALS: Record<string, number> = {
   'lrclib.net': 350,
   'musicbrainz.org': 1000,
@@ -121,9 +131,66 @@ export class NetClient {
     }
     const running = this.inflight.get(url)
     if (running) return running as Promise<NetResponse<T>>
-    const p = this.queue(new URL(url).hostname, () => this.fetchOnce<T>(url, o)).finally(() => this.inflight.delete(url))
+    const p = this.queue(new URL(url).host, () => this.fetchOnce<T>(url, o)).finally(() => this.inflight.delete(url))
     this.inflight.set(url, p)
     return p
+  }
+
+  /**
+   * A binary download (cover images), under the same rules as `getJson`: the online switch, per-host pacing,
+   * the timeout and Retry-After. Nothing is cached here; the caller keeps what it needs.
+   */
+  async getBytes(url: string, maxBytes = MAX_BYTES): Promise<BytesResponse> {
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    return this.queue(new URL(url).host, () => this.fetchBytes(url, maxBytes))
+  }
+
+  private async fetchBytes(url: string, maxBytes: number): Promise<BytesResponse> {
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    this.stats.requests++
+    let res: Awaited<ReturnType<FetchFn>>
+    let data: Buffer | null = null
+    try {
+      res = await this.opts.fetch(url, { headers: { 'User-Agent': this.opts.userAgent(), Accept: 'image/*' }, signal: ctrl.signal })
+      if (res.status >= 200 && res.status < 300) {
+        const declared = Number(res.headers.get('content-length'))
+        if (Number.isFinite(declared) && declared > maxBytes) throw new NetError('response too large', res.status)
+        if (!res.arrayBuffer) throw new NetError('binary responses are not supported', res.status)
+        data = Buffer.from(await res.arrayBuffer())
+        if (data.byteLength > maxBytes) throw new NetError('response too large', res.status)
+      } else {
+        // drain, so the connection can be reused
+        await res.text().catch(() => '')
+      }
+    } catch (e) {
+      this.stats.errors++
+      if (e instanceof NetError) throw e
+      throw new NetError(ctrl.signal.aborted ? 'timed out' : `network error: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+    const { status } = res
+    if (status === 429 || status === 503) {
+      const ms = parseRetryAfter(res.headers.get('retry-after'), this.now())
+      const host = this.hosts.get(new URL(url).host)
+      if (host) host.blockedUntil = this.now() + ms
+      this.stats.errors++
+      throw new NetError(`HTTP ${status}`, status, ms)
+    }
+    if (status === 404) return { status, data: null, type: null }
+    if (!(status >= 200 && status < 300)) {
+      this.stats.errors++
+      throw new NetError(`HTTP ${status}`, status)
+    }
+    return { status, data, type: res.headers.get('content-type') }
   }
 
   /** One request at a time per host, starts spaced by the host's interval. */
@@ -170,7 +237,7 @@ export class NetClient {
     const { status } = res
     if (status === 429 || status === 503) {
       const ms = parseRetryAfter(res.headers.get('retry-after'), this.now())
-      const host = this.hosts.get(new URL(url).hostname)
+      const host = this.hosts.get(new URL(url).host)
       if (host) host.blockedUntil = this.now() + ms
       this.stats.errors++
       throw new NetError(`HTTP ${status}`, status, ms)

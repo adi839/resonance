@@ -211,6 +211,69 @@ const recs = await win.evaluate(async () => {
 })
 const duringRecs = (await takeLongTasks()).after
 
+// M7 playlists at full scale: a 5,000-song playlist (add, open, reorder, export), a smart playlist over the
+// whole library, and a 2,000-song import (1,800 in the library, 200 not) matched in the analytics worker
+const allRows = await win.evaluate(async () => {
+  const out = []
+  let cursor = 0
+  while (cursor != null) {
+    const page = await window.resonance.library.getTracks(cursor, 5000)
+    for (const t of page.rows) out.push([t.id, t.title, t.artist, t.album, t.durationMs])
+    cursor = page.next
+  }
+  return out
+})
+const importCsv = join(outDir, 'import-2000.csv')
+{
+  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`
+  const lines = ['Track Name,Artist Name(s),Album Name,Duration (ms)']
+  for (const [, title, artist, album, ms] of allRows.filter((_, i) => i % 10 === 3).slice(0, 1800)) lines.push([q(title), q(artist), q(album), ms].join(','))
+  for (let i = 0; i < 200; i++) lines.push([q(`Not In This Library ${i}`), q(`Nobody ${i % 17}`), q('Elsewhere'), 200000].join(','))
+  writeFileSync(importCsv, lines.join('\n'))
+}
+await app.evaluate(({}, [files, dir]) => Object.assign(globalThis.__resonance.testHooks, { openFiles: files, exportDir: dir }), [[importCsv], outDir])
+await takeLongTasks()
+const playlists = await win.evaluate(async (ids) => {
+  const time = async (fn) => {
+    const t = performance.now()
+    const r = await fn()
+    return [Math.round(performance.now() - t), r]
+  }
+  const api = window.resonance.playlists
+  const [, created] = await time(() => api.create({ name: 'Scale 5000' }))
+  const [addMs, added] = await time(() => api.addTracks(created.id, ids.slice(0, 5000)))
+  const [getMs, detail] = await time(() => api.get(created.id))
+  const entryIds = detail.entries.map((e) => e.id)
+  const [moveMs] = await time(() => api.moveEntries(created.id, entryIds.slice(4000, 4010), entryIds[0]))
+  const [exportMs, exported] = await time(() => api.exportM3u(created.id))
+  const rules = { match: 'all', rules: [{ field: 'added', op: 'inLast', value: 3650 }, { field: 'duration', op: 'gt', value: 5 }, { field: 'title', op: 'notContains', value: 'zzz' }], limit: null, sort: 'random', desc: false }
+  const [previewMs, preview] = await time(() => api.previewRules(rules))
+  const [, smart] = await time(() => api.create({ kind: 'smart', name: 'Scale smart', rules }))
+  const [smartGetMs, smartDetail] = await time(() => api.get(smart.id))
+  const [listMs, list] = await time(() => api.list())
+  const [importMs, preview2] = await time(() => api.importFiles())
+  const matches = preview2?.playlists[0]?.matches ?? []
+  const count = (s) => matches.filter((m) => m.status === s).length
+  return {
+    addMs, added: added.added, getMs, entries: entryIds.length, moveMs, exportMs, exported: exported?.written ?? 0,
+    smartPreviewMs: previewMs, smartSongs: preview.count, smartOpenMs: smartGetMs, smartEntries: smartDetail.entries.length,
+    listMs, playlists: list.length,
+    import: { items: matches.length, matchMs: importMs, matched: count('matched'), review: count('review'), missing: count('missing') },
+    id: created.id
+  }
+}, allRows.map((r) => r[0]))
+await win.evaluate((id) => (location.hash = `#/playlist/${id}`), playlists.id)
+await sleep(1500)
+await win.mouse.move(800, 500)
+for (let i = 0; i < 20; i++) {
+  await win.mouse.wheel(0, 2000)
+  await sleep(50)
+}
+await sleep(500)
+await win.screenshot({ path: join(outDir, 'playlist-5000.png') })
+const duringPlaylists = (await takeLongTasks()).after
+await app.evaluate(() => Object.assign(globalThis.__resonance.testHooks, { openFiles: null, exportDir: null }))
+
 const mem = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, mb: Math.round(m.memory.workingSetSize / 1024) })))
 await app.close()
 
@@ -232,6 +295,8 @@ const report = {
   longTasksWhileTypingSearch: { count: duringTyping.length, max: Math.max(0, ...duringTyping) },
   recommendations: { seededPlays, ...recs },
   longTasksDuringRecs: { count: duringRecs.length, max: Math.max(0, ...duringRecs) },
+  playlists,
+  longTasksDuringPlaylists: { count: duringPlaylists.length, max: Math.max(0, ...duringPlaylists) },
   memoryMB: mem,
   totalMs: Date.now() - t0
 }

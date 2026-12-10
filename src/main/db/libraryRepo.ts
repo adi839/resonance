@@ -25,7 +25,7 @@ export class LibraryRepo {
   constructor(private db: DB) {
     this.tracksStmt = db.prepare(`
       SELECT t.id, t.title, t.artist_display AS artist, t.album_id AS albumId, al.title AS album, aa.name AS albumArtist,
-             t.track_no AS trackNo, t.disc_no AS discNo, t.year, t.duration_ms AS durationMs, c.hash AS coverHash,
+             t.track_no AS trackNo, t.disc_no AS discNo, t.year, t.duration_ms AS durationMs, COALESCE(c.hash, ac.hash) AS coverHash,
              t.folder_id AS folderId, t.path, t.codec, t.bitrate, t.lossless, t.playable, t.added_at AS addedAt,
              t.rg_track_gain AS rgTrackGain, t.rg_track_peak AS rgTrackPeak,
              t.rg_album_gain AS rgAlbumGain, t.rg_album_peak AS rgAlbumPeak,
@@ -36,6 +36,8 @@ export class LibraryRepo {
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN artists aa ON aa.id = al.album_artist_id
         LEFT JOIN covers c ON c.id = t.cover_id
+        -- a song without a picture of its own shows its album's (which may come from the Cover Art Archive)
+        LEFT JOIN covers ac ON ac.id = al.cover_id
        WHERE t.missing = 0 AND t.id > ?
        ORDER BY t.id
        LIMIT ?`)

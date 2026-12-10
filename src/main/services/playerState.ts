@@ -56,6 +56,15 @@ export class PlayerStateService {
     }
   }
 
+  /** Small window state kept with the player's (the mini player's place on screen). */
+  getKv<T>(key: string): T | null {
+    return this.read(key) as T | null
+  }
+
+  setKv(key: string, value: unknown): void {
+    this.upsert.run(key, JSON.stringify(value))
+  }
+
   /** Resolves when the renderer has sent its final save (or after `timeoutMs`). */
   waitForFinal(timeoutMs: number): Promise<void> {
     return new Promise((resolve) => {

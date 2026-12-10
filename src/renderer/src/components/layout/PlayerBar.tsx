@@ -1,4 +1,4 @@
-import { ListMusic, Maximize2, Mic2, Pause, Play, Repeat, Repeat1, SkipBack, SkipForward, Sparkles, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ListMusic, Maximize2, Mic2, Pause, PictureInPicture2, Play, Repeat, Repeat1, SkipBack, SkipForward, Sparkles, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { ShuffleButton } from '../common/ShuffleButton'
 import { motion } from 'motion/react'
 import { useState } from 'react'
@@ -171,6 +171,9 @@ export function PlayerBar() {
           {queueOpen && <ActiveDot />}
         </IconButton>
         <VolumeControl />
+        <IconButton label={t('mini.open')} size="sm" onClick={() => void window.resonance.window.setMini(true)} data-testid="mini-open">
+          <PictureInPicture2 className="h-4 w-4" />
+        </IconButton>
         <IconButton label={t('nowPlaying.open')} size="sm" onClick={() => useUi.getState().setNowPlaying(true)}>
           <Maximize2 className="h-4 w-4" />
         </IconButton>

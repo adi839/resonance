@@ -3,6 +3,9 @@ import { Tooltip } from 'radix-ui'
 import { lazy, Suspense, useEffect } from 'react'
 import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet } from 'react-router'
 import { ShortcutsSheet } from './components/common/ShortcutsSheet'
+import { PlaylistDialogs } from './components/playlists/PlaylistDialogs'
+import { MiniPlayer } from './components/mini/MiniPlayer'
+import { PlaylistPage } from './pages/PlaylistPage'
 import { Toaster } from './components/common/Toaster'
 import { PlayerBar } from './components/layout/PlayerBar'
 import { RightPanel, toggleLyricsPanel } from './components/layout/RightPanel'
@@ -60,6 +63,14 @@ function useShortcuts(): void {
   const navigate = useNavigate()
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // Ctrl+Shift+M: the mini player and back
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyM') {
+        e.preventDefault()
+        void window.resonance.window.setMini(!useUi.getState().mini)
+        return
+      }
+      // the mini player shows no pages or overlays: keys that open them wait for the full window
+      if (useUi.getState().mini && ((e.ctrlKey && e.key.toLowerCase() === 'k') || e.key === '?' || (!e.ctrlKey && e.key.toLowerCase() === 'f'))) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         navigate('/search')
@@ -157,6 +168,25 @@ function Shell() {
   usePreloadChunks()
   const nowPlaying = useUi((s) => s.nowPlaying)
   const wrapped = useUi((s) => s.wrapped)
+  const mini = useUi((s) => s.mini)
+  useEffect(() => {
+    let alive = true
+    void window.resonance.window.isMini().then((m) => alive && useUi.setState({ mini: m }))
+    const off = window.resonance.window.onMini((m) => useUi.setState({ mini: m, ...(m ? { nowPlaying: false, shortcuts: false } : {}) }))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  if (mini) {
+    return (
+      <div className="h-full">
+        <MiniPlayer />
+        <Toaster />
+      </div>
+    )
+  }
 
   if (!onboarded) {
     return (
@@ -201,6 +231,7 @@ function Shell() {
         )}
       </AnimatePresence>
       <ShortcutsSheet />
+      <PlaylistDialogs />
       <Toaster />
     </div>
   )
@@ -218,6 +249,7 @@ const router = createHashRouter([
       { path: '/genre/:id', element: <GenrePage /> },
       { path: '/liked', element: <LikedPage /> },
       { path: '/mix/:key', element: <MixPage /> },
+      { path: '/playlist/:id', element: <PlaylistPage /> },
       { path: '/stats', element: <StatsPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '*', element: <HomePage /> }

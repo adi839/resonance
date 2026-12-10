@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { emptyQueue, peekNext, reduce, type QueueAction, type QueueEnv, type QueueItem, type QueueState, type RepeatMode } from '@shared/core/queue'
 import type { PlayContext, TrackRow } from '@shared/types'
 import type { EndReason } from '@shared/core/playClassifier'
+import { normalizationGainDb } from '@shared/core/audioDsp'
 import { engine } from '../audio/engine'
 import { endReasonFor, initPlayTracker, playTracker } from '../audio/playTracker'
 import { useLibrary } from './library'
@@ -110,11 +111,67 @@ function isAlbumFlow(q: QueueState, a: QueueItem | null, b: QueueItem): boolean 
   return !!ta && !!tb && ta.albumId != null && ta.albumId === tb.albumId
 }
 
+/* ───────── loudness normalisation (D158) ───────── */
+
+/** Analysed loudness (RMS dBFS) of songs without ReplayGain tags, fetched on demand from main. */
+const loudness = new Map<number, number | null>()
+const loudnessWanted = new Set<number>()
+let loudnessTimer: ReturnType<typeof setTimeout> | null = null
+
+function requestLoudness(trackId: number): void {
+  if (loudness.has(trackId) || loudnessWanted.has(trackId)) return
+  loudnessWanted.add(trackId)
+  loudnessTimer ??= setTimeout(() => {
+    loudnessTimer = null
+    const ids = [...loudnessWanted].slice(0, 50)
+    ids.forEach((id) => loudnessWanted.delete(id))
+    void window.resonance.features
+      .loudness(ids)
+      .then((rows) => {
+        const got = new Map(rows)
+        for (const id of ids) loudness.set(id, got.get(id) ?? null)
+        refreshGains()
+      })
+      .catch(() => ids.forEach((id) => loudness.set(id, null)))
+  }, 30)
+}
+
+/** The normalisation gain (dB) for a queue item: album gain when its album plays in order (auto). */
+function gainFor(q: QueueState, item: QueueItem): number {
+  const playback = useSettings.getState().settings?.playback
+  const t = trackOf(item.trackId)
+  if (!playback || !t || playback.normalization === 'off') return 0
+  if (t.rgTrackGain == null && t.rgAlbumGain == null) requestLoudness(t.id)
+  return normalizationGainDb({
+    mode: playback.normalization,
+    albumFlow: item.origin === 'context' && !q.shuffle && q.context?.type === 'album',
+    rgTrackGain: t.rgTrackGain,
+    rgTrackPeak: t.rgTrackPeak,
+    rgAlbumGain: t.rgAlbumGain,
+    rgAlbumPeak: t.rgAlbumPeak,
+    loudnessDb: loudness.get(t.id) ?? null
+  })
+}
+
+/** Re-apply gains to the playing and the armed song (settings changed, loudness arrived). */
+function refreshGains(): void {
+  const q = usePlayer.getState().queue
+  if (!q.current) return
+  engine.setTrackGain(q.current.trackId, gainFor(q, q.current))
+  const peek = !q.ended ? peekNext(q, env(q)) : null
+  if (peek) engine.setTrackGain(peek.trackId, gainFor(q, peek))
+}
+
+const gainOf = (trackId: number): number => {
+  const q = usePlayer.getState().queue
+  return q.current?.trackId === trackId ? gainFor(q, q.current) : 0
+}
+
 /** Tell the engine what follows the current track, so it can pre-load it for gapless playback. */
 function armNext(): void {
   const q = usePlayer.getState().queue
   const peek = q.current && !q.ended ? peekNext(q, env(q)) : null
-  engine.setNext(peek ? { trackId: peek.trackId, allowCrossfade: !isAlbumFlow(q, q.current, peek) } : null)
+  engine.setNext(peek ? { trackId: peek.trackId, allowCrossfade: !isAlbumFlow(q, q.current, peek), gainDb: gainFor(q, peek) } : null)
 }
 
 function syncEngine(before: QueueState, after: QueueState, mode: SyncMode): void {
@@ -132,7 +189,7 @@ function syncEngine(before: QueueState, after: QueueState, mode: SyncMode): void
     if (autoplay && engine.paused) void engine.play()
     return
   }
-  void engine.load(cur.trackId, { autoplay })
+  void engine.load(cur.trackId, { autoplay, gainDb: gainFor(after, cur) })
 }
 
 /**
@@ -194,7 +251,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { currentId } = get()
       if (currentId == null) return
       wantPlay = true
-      if (engine.trackId !== currentId) void engine.load(currentId, { autoplay: true })
+      if (engine.trackId !== currentId) void engine.load(currentId, { autoplay: true, gainDb: gainOf(currentId) })
       else void engine.play()
     },
 
@@ -350,7 +407,7 @@ export function restoreQueue(saved: QueueState, positionMs: number, savedTrackId
   if (cur && !q.ended) {
     wantPlay = false
     const start = savedTrackId === cur.trackId ? positionMs : 0
-    void engine.load(cur.trackId, { autoplay: false, startMs: start > 1000 ? start : undefined })
+    void engine.load(cur.trackId, { autoplay: false, startMs: start > 1000 ? start : undefined, gainDb: gainFor(q, cur) })
   }
   armNext()
 }
@@ -371,7 +428,7 @@ export function initPlayer(): () => void {
     // gapless/crossfade hand-over: the engine already plays the armed track
     engine.on('advance', (trackId) => {
       const q = apply({ type: 'next', auto: true }, null)
-      if (q.current && !q.ended && q.current.trackId !== trackId) void engine.load(q.current.trackId, { autoplay: true })
+      if (q.current && !q.ended && q.current.trackId !== trackId) void engine.load(q.current.trackId, { autoplay: true, gainDb: gainFor(q, q.current) })
     }),
     engine.on('error', (detail) => {
       const { trackId, message } = (detail ?? {}) as { trackId?: number | null; message?: string }
@@ -392,7 +449,10 @@ export function initPlayer(): () => void {
 
   const applySettings = (): void => {
     const s = useSettings.getState().settings
-    if (s) engine.configure({ crossfadeSec: s.playback.crossfadeSec, gapless: s.playback.gapless })
+    if (!s) return
+    engine.configure({ crossfadeSec: s.playback.crossfadeSec, gapless: s.playback.gapless })
+    engine.setEq({ enabled: s.playback.eqEnabled, bands: s.playback.eqBands, preampDb: s.playback.preampDb })
+    refreshGains()
   }
   const s = useSettings.getState().settings
   if (s) {

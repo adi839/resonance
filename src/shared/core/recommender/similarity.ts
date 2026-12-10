@@ -7,8 +7,12 @@ import type { CoOccurrence } from './cooccurrence'
  *   + 0.1 × exp(−|Δyear| / 5); capped at 1. Always available.
  * - co (0.35): co-listening NPMI; available when both songs have co-listening data.
  * - audio (0.25): cosine of weighted, z-scored feature vectors (negative → 0); when both are analysed.
- * - online (0.10): Last.fm artist similarity matched to local artists; when either artist has data.
+ * - online (0.10): Last.fm artist similarity matched to local artists, or 0.6 × the Jaccard of the artists'
+ *   Last.fm tags if that is higher; when either artist has similar-artist data or both have tags.
  */
+
+/** what a full tag overlap is worth next to Last.fm calling two artists similar */
+const TAG_WEIGHT = 0.6
 
 export interface RecTrack {
   id: number
@@ -48,6 +52,8 @@ export interface SimilarityInputs {
   co?: CoOccurrence | null
   /** artist → artist → match in [0, 1], both directions */
   artistSimilar?: ReadonlyMap<number, ReadonlyMap<number, number>>
+  /** artist → Last.fm top tags */
+  artistTags?: ReadonlyMap<number, readonly string[]>
 }
 
 export class SimilarityModel {
@@ -56,12 +62,21 @@ export class SimilarityModel {
   private z = new Map<number, Float32Array>()
   private co: CoOccurrence | null
   private artistSimilar: ReadonlyMap<number, ReadonlyMap<number, number>>
+  /** song → the tags of its artists (only songs that have some) */
+  private tags = new Map<number, string[]>()
 
   constructor(inputs: SimilarityInputs) {
     for (const t of inputs.tracks) this.byId.set(t.id, t)
     this.ids = inputs.tracks.map((t) => t.id)
     this.co = inputs.co ?? null
     this.artistSimilar = inputs.artistSimilar ?? new Map()
+    if (inputs.artistTags?.size) {
+      for (const t of inputs.tracks) {
+        const set = new Set<string>()
+        for (const a of t.artistIds) for (const tag of inputs.artistTags.get(a) ?? []) set.add(tag)
+        if (set.size) this.tags.set(t.id, [...set])
+      }
+    }
     if (inputs.features?.size) this.standardise(inputs.features)
   }
 
@@ -153,6 +168,14 @@ export class SimilarityModel {
         known = true
         for (const x of a.artistIds) best = Math.max(best, m.get(x) ?? 0)
       }
+    }
+    const ta = this.tags.get(a.id)
+    const tb = ta && this.tags.get(b.id)
+    if (ta && tb) {
+      known = true
+      let inter = 0
+      for (const t of ta) if (tb.includes(t)) inter++
+      best = Math.max(best, (TAG_WEIGHT * inter) / (ta.length + tb.length - inter))
     }
     return known ? best : undefined
   }

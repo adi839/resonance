@@ -7,6 +7,7 @@ import type { PlayContext, TrackRow } from '@shared/types'
 import { formatDuration, formatRelative } from '../../lib/format'
 import { cn } from '../../lib/util'
 import { usePlayer } from '../../stores/player'
+import { setDragTracks } from '../../stores/playlists'
 import { Cover } from '../Cover'
 import { LikeButton } from '../common/LikeButton'
 import { TrackMenuArea } from '../menus/menus'
@@ -182,6 +183,8 @@ const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onP
       aria-rowindex={index + 1}
       aria-selected={isCurrent}
       tabIndex={0}
+      draggable
+      onDragStart={(e) => setDragTracks(e, [track.id], track.artist ? `${track.title} · ${track.artist}` : track.title)}
       onDoubleClick={onPlay}
       onKeyDown={(e) => {
         if (e.key === 'Enter') onPlay()

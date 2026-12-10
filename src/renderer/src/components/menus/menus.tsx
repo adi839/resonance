@@ -1,4 +1,4 @@
-import { Ban, Disc3, EyeOff, Folder, Heart, HeartOff, ListEnd, ListPlus, ListX, Mic2, Play, Radio } from 'lucide-react'
+import { Ban, ChevronRight, Disc3, EyeOff, Folder, Heart, HeartOff, ListEnd, ListMusic, ListPlus, ListX, Mic2, Play, Plus, Radio } from 'lucide-react'
 import { ContextMenu } from 'radix-ui'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
@@ -9,10 +9,11 @@ import { useLibrary } from '../../stores/library'
 import { trackOf, usePlayer } from '../../stores/player'
 import { startRadio } from '../../stores/recs'
 import { toast } from '../../stores/toast'
+import { addToPlaylist, newPlaylistWith, usePlaylists } from '../../stores/playlists'
 
 /* ───────── building blocks ───────── */
 
-const contentClass =
+export const contentClass =
   'z-50 min-w-[220px] overflow-hidden rounded-lg bg-surface-active/95 p-1 text-sm text-fg shadow-[0_16px_40px_-12px_rgb(0_0_0/0.6)] ring-1 ring-line backdrop-blur-xl data-[state=open]:animate-[menu-in_120ms_ease-out]'
 
 export function MenuItem({ icon, children, onSelect, disabled }: { icon?: ReactNode; children: ReactNode; onSelect: () => void; disabled?: boolean }) {
@@ -29,6 +30,39 @@ export function MenuItem({ icon, children, onSelect, disabled }: { icon?: ReactN
 }
 
 export const MenuSeparator = () => <ContextMenu.Separator className="mx-2 my-1 h-px bg-line" />
+
+export const subTriggerClass =
+  'flex cursor-default select-none items-center gap-2.5 rounded-md px-2.5 py-2 outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-fg/10 data-[state=open]:bg-fg/10'
+
+/** "Add to playlist ›": a new playlist, then every manual playlist (brief §G). */
+export function AddToPlaylistSub({ trackIds, newName, disabled }: { trackIds: () => number[]; newName?: string; disabled?: boolean }) {
+  const playlists = usePlaylists((s) => s.list)
+  const manual = playlists.filter((p) => p.kind === 'manual')
+  return (
+    <ContextMenu.Sub>
+      <ContextMenu.SubTrigger className={subTriggerClass} disabled={disabled} data-testid="add-to-playlist">
+        <span className="flex h-4 w-4 items-center justify-center text-muted">
+          <Plus className="h-4 w-4" />
+        </span>
+        {t('playlists.addTo')}
+        <ChevronRight className="ml-auto h-4 w-4 text-muted" />
+      </ContextMenu.SubTrigger>
+      <ContextMenu.Portal>
+        <ContextMenu.SubContent className={`${contentClass} max-h-[60vh] max-w-[320px] overflow-y-auto`} sideOffset={4} collisionPadding={12}>
+          <MenuItem icon={<Plus className="h-4 w-4" />} onSelect={() => void newPlaylistWith(trackIds(), newName)}>
+            {t('playlists.newFromSelection')}
+          </MenuItem>
+          {manual.length > 0 && <MenuSeparator />}
+          {manual.map((p) => (
+            <MenuItem key={p.id} icon={<ListMusic className="h-4 w-4" />} onSelect={() => void addToPlaylist(p.id, trackIds())}>
+              <span className="truncate">{p.name}</span>
+            </MenuItem>
+          ))}
+        </ContextMenu.SubContent>
+      </ContextMenu.Portal>
+    </ContextMenu.Sub>
+  )
+}
 
 /** Queue actions shared by every menu, with a short confirmation toast. */
 export function queueActions(trackIds: number[]) {
@@ -85,7 +119,7 @@ export function TrackMenuArea({ children, onPlay, extra, className }: TrackMenuO
   )
 }
 
-function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions & { trackId: number; row: HTMLElement }) {
+export function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions & { trackId: number; row: HTMLElement }) {
   const navigate = useNavigate()
   const track = trackOf(trackId)
   const liked = useFeedback((s) => s.liked.has(trackId))
@@ -111,6 +145,7 @@ function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions & { tr
       <MenuItem icon={<Radio className="h-4 w-4" />} disabled={!track.playable} onSelect={() => void startRadio({ type: 'track', id: trackId }, track.title)}>
         {t('menu.songRadio')}
       </MenuItem>
+      <AddToPlaylistSub trackIds={() => [trackId]} />
       <MenuSeparator />
       <MenuItem icon={liked ? <HeartOff className="h-4 w-4" /> : <Heart className="h-4 w-4" />} onSelect={() => setLiked(trackId, !liked)}>
         {t(liked ? 'likes.unlike' : 'likes.like')}
@@ -172,6 +207,7 @@ export function ContextMenuFor({ ctx, children, goTo }: { ctx: () => PlayContext
             {t('menu.addToQueue')}
           </MenuItem>
           <RadioItem ctx={ctx} />
+          <AddToPlaylistSub trackIds={() => playableIds(ctx())} newName={ctx().type === 'playlist' ? undefined : ctx().name} />
           {goTo && (
             <>
               <MenuSeparator />

@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { openDatabase } from '../db/connection'
 import { StatsService } from '../services/stats'
 import { RecommenderService } from '../services/recommender'
+import { PlaylistMatcher } from '../services/playlistMatcher'
 import type { AnalyticsMethods, AnalyticsRequest, AnalyticsResponse, AnalyticsWorkerData } from './analyticsProtocol'
 
 /**
@@ -15,6 +16,7 @@ const data = workerData as AnalyticsWorkerData
 const db = openDatabase(data.dbPath, { migrate: false })
 const stats = new StatsService(db)
 const recs = new RecommenderService(db)
+const matcher = new PlaylistMatcher(db)
 
 const handlers: AnalyticsMethods = {
   overview: (range, now) => stats.overview(range, now),
@@ -24,7 +26,9 @@ const handlers: AnalyticsMethods = {
   recsMix: (key, now) => recs.mix(key, now),
   recsRadio: (seed, opts) => recs.radio(seed, opts),
   recsSmartShuffle: (input) => recs.smartShuffle(input),
-  recsSimilar: (id, limit) => recs.similar(id, limit)
+  recsSimilar: (id, limit) => recs.similar(id, limit),
+  matchImport: (playlists, version) => matcher.preview(playlists, version),
+  matchPlaceholders: (version) => matcher.placeholders(version)
 }
 
 port.on('message', (req: AnalyticsRequest) => {

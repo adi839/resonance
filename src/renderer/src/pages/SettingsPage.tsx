@@ -1,10 +1,14 @@
 import { FolderPlus, HardDrive, RefreshCw, Trash2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
-import type { ThemeMode } from '@shared/settings'
+import type { OnlineStatus, StorageUsage } from '@shared/online'
+import type { Settings, ThemeMode } from '@shared/settings'
 import type { AnalysisStatus } from '@shared/analysis'
-import { Button, IconButton, Pill, Switch } from '../components/common/controls'
-import { formatRelative } from '../lib/format'
+import { Button, IconButton, Pill, Slider, Switch } from '../components/common/controls'
+import { Equalizer } from '../components/settings/Equalizer'
+import type { NormalizationMode } from '@shared/settings'
+import { formatBytes, formatRelative } from '../lib/format'
+import { fieldClass } from '../components/playlists/PlaylistDialogs'
 import { cn } from '../lib/util'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
@@ -34,12 +38,124 @@ function SwitchRow({ label, hint, checked, onChange, disabled }: { label: string
   )
 }
 
+/** Background online lookups: covers and Last.fm (main announces progress at most twice a second). */
+function useOnlineStatus(): OnlineStatus | null {
+  const [status, setStatus] = useState<OnlineStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    void window.resonance.online.status().then((s) => alive && setStatus(s))
+    const off = window.resonance.online.onStatus(setStatus)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+  return status
+}
+
+const isLastfmKey = (key: string): boolean => /^[0-9a-f]{32}$/i.test(key)
+
+/** A text setting saved with a button (or Enter), not on every keystroke. */
+function SavedField({
+  label,
+  hint,
+  value,
+  placeholder,
+  disabled,
+  testId,
+  saveLabel,
+  validate,
+  onSave,
+  children
+}: {
+  label: string
+  hint: ReactNode
+  value: string
+  placeholder: string
+  disabled: boolean
+  testId: string
+  saveLabel: string
+  validate?: (v: string) => string | null
+  onSave: (v: string) => void
+  children?: ReactNode
+}) {
+  const [draft, setDraft] = useState(value)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => setDraft(value), [value])
+  const dirty = draft.trim() !== value
+  return (
+    <div className="mt-5" aria-disabled={disabled || undefined}>
+      <div className={cn('transition-opacity', disabled && 'opacity-50')}>
+        <label htmlFor={testId} className="text-sm font-medium">
+          {label}
+        </label>
+        <div className="mt-0.5 text-xs text-muted">{hint}</div>
+      </div>
+      <form
+        className="mt-2 flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const v = draft.trim()
+          const problem = v ? (validate?.(v) ?? null) : null
+          setError(problem)
+          if (!problem) onSave(v)
+        }}
+      >
+        <input
+          id={testId}
+          data-testid={testId}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            setError(null)
+          }}
+          placeholder={placeholder}
+          disabled={disabled}
+          spellCheck={false}
+          autoComplete="off"
+          aria-invalid={!!error || undefined}
+          className={cn(fieldClass, 'min-w-0 flex-1 disabled:opacity-50')}
+        />
+        {dirty && (
+          <Button type="submit" disabled={disabled} data-testid={`${testId}-save`}>
+            {saveLabel}
+          </Button>
+        )}
+        {!dirty && value && (
+          <Button variant="ghost" disabled={disabled} onClick={() => onSave('')}>
+            {t('settings.lastfmRemove')}
+          </Button>
+        )}
+      </form>
+      {error && (
+        <p role="alert" className="mt-1.5 text-xs text-red-400">
+          {error}
+        </p>
+      )}
+      {children}
+    </div>
+  )
+}
+
+function coverStatusText(s: OnlineStatus['covers']): string | null {
+  if (s.state === 'running' && s.total > 0) return t('settings.coverArtRunning', { done: s.done, total: s.total })
+  return s.found > 0 ? t('settings.coverArtFound', { count: s.found }) : null
+}
+
+function lastfmStatusText(s: OnlineStatus['lastfm']): string {
+  if (s.state === 'invalidKey') return t('settings.lastfmInvalid')
+  if (s.state === 'running' && s.total > 0) return t('settings.lastfmRunning', { done: s.done, total: s.total })
+  return s.artists > 0 ? t('settings.lastfmDone', { count: s.artists }) : t('settings.lastfmWaiting')
+}
+
 /** Online features (D46, D49): a master switch, then what each source may do. */
 function OnlineSection() {
   const online = useSettings((s) => s.settings?.online)
   const saveLrc = useSettings((s) => s.settings?.lyrics.saveLrcFiles ?? false)
   const update = useSettings((s) => s.update)
+  const status = useOnlineStatus()
   if (!online) return null
+  const coverText = status && online.enabled && online.coverArt ? coverStatusText(status.covers) : null
   return (
     <Section title={t('settings.online')} hint={t('settings.onlineHint')}>
       <SwitchRow label={t('settings.onlineEnabled')} hint={t('settings.onlineEnabledHint')} checked={online.enabled} onChange={(v) => void update({ online: { enabled: v } })} />
@@ -56,6 +172,141 @@ function OnlineSection() {
         checked={saveLrc}
         disabled={!online.enabled || !online.lyrics}
         onChange={(v) => void update({ lyrics: { saveLrcFiles: v } })}
+      />
+      <SwitchRow
+        label={t('settings.coverArt')}
+        hint={t('settings.coverArtHint')}
+        checked={online.coverArt}
+        disabled={!online.enabled}
+        onChange={(v) => void update({ online: { coverArt: v } })}
+      />
+      {coverText && (
+        <p className="mt-1.5 text-xs text-subtle" data-testid="covers-status" aria-live="polite">
+          {coverText}
+        </p>
+      )}
+      <SavedField
+        label={t('settings.lastfm')}
+        hint={
+          <>
+            {t('settings.lastfmHint')}{' '}
+            <a href="https://www.last.fm/api/account/create" target="_blank" rel="noreferrer" className="text-fg underline-offset-2 hover:underline">
+              {t('settings.lastfmGetKey')}
+            </a>
+          </>
+        }
+        value={online.lastfmApiKey}
+        placeholder={t('settings.lastfmPlaceholder')}
+        disabled={!online.enabled}
+        testId="lastfm-key"
+        saveLabel={t('settings.lastfmSave')}
+        validate={(v) => (isLastfmKey(v) ? null : t('settings.lastfmBadFormat'))}
+        onSave={(v) => void update({ online: { lastfmApiKey: v } })}
+      >
+        {online.lastfmApiKey && online.enabled && status && (
+          <p
+            className={cn('mt-1.5 text-xs', status.lastfm.state === 'invalidKey' ? 'text-red-400' : 'text-subtle')}
+            data-testid="lastfm-status"
+            aria-live="polite"
+          >
+            {lastfmStatusText(status.lastfm)}
+          </p>
+        )}
+      </SavedField>
+      <SavedField
+        label={t('settings.contact')}
+        hint={t('settings.contactHint')}
+        value={online.contactUrl}
+        placeholder={t('settings.contactPlaceholder')}
+        disabled={!online.enabled}
+        testId="contact-url"
+        saveLabel={t('settings.contactSave')}
+        validate={(v) => (v.length > 200 || /[\r\n();]/.test(v) ? t('settings.contactBad') : null)}
+        onSave={(v) => void update({ online: { contactUrl: v } })}
+      />
+    </Section>
+  )
+}
+
+/** Desktop integration (ARCHITECTURE §8): the tray, the media-key fallback and the mini player. */
+function DesktopSection({ settings }: { settings: Settings | null }) {
+  const update = useSettings((s) => s.update)
+  return (
+    <Section title={t('settings.desktop')}>
+      <SwitchRow
+        label={t('settings.closeToTray')}
+        hint={t('settings.closeToTrayHint')}
+        checked={settings?.ui.closeToTray ?? false}
+        onChange={(v) => void update({ ui: { closeToTray: v } })}
+      />
+      <SwitchRow
+        label={t('settings.mediaKeys')}
+        hint={t('settings.mediaKeysHint')}
+        checked={settings?.ui.globalMediaKeys ?? false}
+        onChange={(v) => void update({ ui: { globalMediaKeys: v } })}
+      />
+      <div className="mt-5 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{t('settings.miniPlayer')}</div>
+          <div className="mt-0.5 text-xs text-muted">{t('settings.miniPlayerHint')}</div>
+        </div>
+        <Button onClick={() => void window.resonance.window.setMini(true)} data-testid="open-mini">
+          {t('settings.miniPlayerOpen')}
+        </Button>
+      </div>
+    </Section>
+  )
+}
+
+function StorageRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 py-1.5">
+      <span className="text-sm font-medium">{label}</span>
+      <span className="text-right text-sm text-muted tabular">{value}</span>
+    </div>
+  )
+}
+
+/** Storage (brief: cache size and a cache-clear button). */
+function StorageSection() {
+  const [usage, setUsage] = useState<StorageUsage | null>(null)
+  const [confirm, setConfirm] = useState(false)
+  const scanning = useLibrary((s) => s.scan.running)
+  const load = useCallback(() => {
+    void window.resonance.app.storage().then(setUsage)
+  }, [])
+  useEffect(load, [load])
+  return (
+    <Section title={t('settings.storage')} hint={t('settings.storageHint')}>
+      <div data-testid="storage" className="divide-y divide-line">
+        <StorageRow
+          label={t('settings.storageCovers')}
+          value={usage ? t('settings.storageCoversDetail', { count: usage.coverImages, size: formatBytes(usage.coverBytes) }) : '…'}
+        />
+        <StorageRow label={t('settings.storageOnline')} value={usage ? t('settings.storageOnlineDetail', { size: formatBytes(usage.onlineBytes) }) : '…'} />
+        <StorageRow label={t('settings.storageDatabase')} value={usage ? formatBytes(usage.databaseBytes) : '…'} />
+      </div>
+      <div className="mt-5 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{t('settings.storageClear')}</div>
+          <div className="mt-0.5 text-xs text-muted">{scanning ? t('settings.storageBusy') : t('settings.storageClearHint')}</div>
+        </div>
+        <Button onClick={() => setConfirm(true)} disabled={scanning} data-testid="clear-cache">
+          {t('settings.storageClear')}
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t('settings.storageClearTitle')}
+        description={t('settings.storageClearBody')}
+        confirmLabel={t('settings.storageClear')}
+        onConfirm={() => {
+          void window.resonance.app.clearCache().then((r) => {
+            toast(t('settings.storageCleared', { size: formatBytes(r.freedBytes) }))
+            load()
+          })
+        }}
       />
     </Section>
   )
@@ -89,6 +340,58 @@ function HistorySection() {
           void window.resonance.history.clear().then(() => toast(t('settings.cleared')))
         }}
       />
+    </Section>
+  )
+}
+
+const NORMALIZATION: NormalizationMode[] = ['off', 'auto', 'track', 'album']
+
+/** Playback (M7): crossfade, gapless, loudness normalisation and the equalizer. */
+function PlaybackSection() {
+  const playback = useSettings((st) => st.settings?.playback)
+  const update = useSettings((st) => st.update)
+  const [xf, setXf] = useState<number | null>(null)
+  if (!playback) return null
+  const crossfade = xf ?? playback.crossfadeSec
+  return (
+    <Section title={t('settings.playback')}>
+      <div className="flex items-center justify-between gap-6" data-testid="crossfade">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{t('settings.crossfade')}</div>
+          <div className="mt-0.5 text-xs text-muted">{t('settings.crossfadeHint')}</div>
+        </div>
+        <div className="flex w-[260px] shrink-0 items-center gap-3">
+          <Slider
+            label={t('settings.crossfade')}
+            value={crossfade}
+            max={12}
+            step={1}
+            onChange={setXf}
+            onCommit={(v) => {
+              setXf(null)
+              void update({ playback: { crossfadeSec: v } })
+            }}
+          />
+          <span className="w-12 shrink-0 text-right text-sm tabular text-muted">{crossfade === 0 ? t('settings.crossfadeOff') : t('settings.crossfadeSec', { n: crossfade })}</span>
+        </div>
+      </div>
+      <SwitchRow label={t('settings.gapless')} hint={t('settings.gaplessHint')} checked={playback.gapless} onChange={(v) => void update({ playback: { gapless: v } })} />
+      <div className="mt-5 flex items-center justify-between gap-6">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{t('settings.normalization')}</div>
+          <div className="mt-0.5 text-xs text-muted">{t(`settings.normalizationHint.${playback.normalization}`)}</div>
+        </div>
+        <div className="flex shrink-0 gap-1.5" role="group" aria-label={t('settings.normalization')}>
+          {NORMALIZATION.map((m) => (
+            <Pill key={m} active={playback.normalization === m} onClick={() => void update({ playback: { normalization: m } })}>
+              {t(`settings.normalizationMode.${m}`)}
+            </Pill>
+          ))}
+        </div>
+      </div>
+      <div className="mt-6">
+        <Equalizer />
+      </div>
     </Section>
   )
 }
@@ -233,11 +536,17 @@ export function SettingsPage() {
         </div>
       </Section>
 
+      <PlaybackSection />
+
       <RecsSection />
 
       <OnlineSection />
 
+      <DesktopSection settings={settings} />
+
       <HistorySection />
+
+      <StorageSection />
 
       <Section title={t('settings.about')}>
         <p className="text-sm text-muted">

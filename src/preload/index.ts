@@ -78,17 +78,48 @@ const api: ResonanceApi = {
   },
   features: {
     status: () => invoke('features:status'),
-    onProgress: (cb) => on('features:progress', cb)
+    onProgress: (cb) => on('features:progress', cb),
+    loudness: (ids) => invoke('features:loudness', ids)
   },
   lyrics: {
     get: (trackId) => invoke('lyrics:get', trackId),
     refetch: (trackId) => invoke('lyrics:refetch', trackId),
     setOffset: (trackId, ms) => invoke('lyrics:setOffset', trackId, ms)
   },
+  playlists: {
+    list: () => invoke('playlists:list'),
+    get: (id) => invoke('playlists:get', id),
+    create: (input) => invoke('playlists:create', input),
+    update: (id, patch) => invoke('playlists:update', id, patch),
+    delete: (id) => invoke('playlists:delete', id),
+    addTracks: (id, trackIds) => invoke('playlists:addTracks', id, trackIds),
+    removeEntries: (id, entryIds) => invoke('playlists:removeEntries', id, entryIds),
+    moveEntries: (id, entryIds, beforeEntryId) => invoke('playlists:moveEntries', id, entryIds, beforeEntryId),
+    chooseCover: (id) => invoke('playlists:chooseCover', id),
+    clearCover: (id) => invoke('playlists:clearCover', id),
+    exportM3u: (id) => invoke('playlists:exportM3u', id),
+    importFiles: () => invoke('playlists:importFiles'),
+    importCommit: (playlists) => invoke('playlists:importCommit', playlists),
+    previewRules: (rules) => invoke('playlists:previewRules', rules),
+    containing: (trackId) => invoke('playlists:containing', trackId),
+    onChanged: (cb) => on('playlists:changed', cb)
+  },
   app: {
     version: () => invoke('app:version'),
     showInFolder: (trackId) => invoke('app:showInFolder', trackId),
+    openStore: (store, query) => invoke('app:openStore', store, query),
+    storage: () => invoke('app:storage'),
+    clearCache: () => invoke('app:clearCache'),
     platform: process.platform
+  },
+  online: {
+    status: () => invoke('online:status'),
+    onStatus: (cb) => on('online:status', cb)
+  },
+  window: {
+    setMini: (on) => invoke('window:setMini', on),
+    isMini: () => invoke('window:isMini'),
+    onMini: (cb) => on('window:mini', cb)
   }
 }
 

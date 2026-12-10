@@ -4,7 +4,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { t } from '@shared/i18n'
 import { normalize } from '@shared/core/normalize'
 import type { AlbumRow, ArtistRow, GenreRow, SearchResults, TrackRow } from '@shared/types'
-import { AlbumCard, albumContext, ArtistCard, artistContext, Shelf } from '../components/cards/Cards'
+import { AlbumCard, albumContext, ArtistCard, artistContext, PlaylistCard, Shelf } from '../components/cards/Cards'
+import { usePlaylists } from '../stores/playlists'
 import { keepFocus, PlayButton } from '../components/common/controls'
 import { Cover } from '../components/Cover'
 import { TrackList } from '../components/tracks/TrackList'
@@ -49,6 +50,16 @@ export function SearchPage() {
   const artistById = useLibrary((s) => s.artistById)
   const genreById = useLibrary((s) => s.genreById)
   const { results: raw, pending } = useSearch(deferred.slice(0, 200))
+  const playlists = usePlaylists((s) => s.list)
+  // playlists are few: matched here by name and description, every word must appear
+  const playlistHits = useMemo(() => {
+    const words = normalize(deferred).split(' ').filter(Boolean)
+    if (!words.length) return []
+    return playlists.filter((p) => {
+      const text = normalize(`${p.name} ${p.description ?? ''}`)
+      return words.every((w) => text.includes(w))
+    })
+  }, [playlists, deferred])
 
   useEffect(() => {
     inputRef.current?.focus()
@@ -113,7 +124,7 @@ export function SearchPage() {
         </section>
       ) : !results ? (
         pending ? <SearchSkeleton /> : <div className="px-8 pt-2 text-sm text-muted">{t('search.noMatchesHint')}</div>
-      ) : !results.top && results.lyrics.length === 0 ? (
+      ) : !results.top && results.lyrics.length === 0 && playlistHits.length === 0 ? (
         <EmptyState icon={<Search className="h-9 w-9" />} title={t('search.noMatches', { q: results.query })}>
           <p className="text-sm text-muted">{t('search.noMatchesHint')}</p>
         </EmptyState>
@@ -141,6 +152,7 @@ export function SearchPage() {
           )}
           <Shelf title={t('search.artists')} items={results.artists} getKey={(a) => a.id} render={(a) => <ArtistCard artist={a} />} />
           <Shelf title={t('search.albums')} items={results.albums} getKey={(a) => a.id} render={(a) => <AlbumCard album={a} />} />
+          <Shelf title={t('playlists.title')} items={playlistHits} getKey={(p) => p.id} render={(p) => <PlaylistCard playlist={p} />} />
           {results.genres.length > 0 && (
             <section className="px-8">
               <h2 className="mb-3 text-[22px] font-bold tracking-tight">{t('search.genres')}</h2>

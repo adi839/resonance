@@ -6,7 +6,7 @@ import { COVER_EXTENSIONS, COVER_FILE_NAMES, COVER_SIZES } from '@shared/core/au
 import { computePalette } from '@shared/core/palette'
 import type { DB } from '../db/connection'
 
-type Source = 'embedded' | 'folder'
+type Source = 'embedded' | 'folder' | 'custom' | 'caa'
 
 /**
  * Cover-art cache. Each unique image (by SHA-1 of its bytes) is resized once into
@@ -17,6 +17,7 @@ export class CoverStore {
   private inflight = new Map<string, Promise<number | null>>()
   private dirImages = new Map<string, Promise<Buffer | null>>()
   private insert
+  private exists
 
   constructor(
     db: DB,
@@ -29,6 +30,7 @@ export class CoverStore {
     this.insert = db.prepare(
       'INSERT INTO covers (hash, source, width, height, palette_json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(hash) DO UPDATE SET hash = hash RETURNING id'
     )
+    this.exists = db.prepare('SELECT 1 FROM covers WHERE id = ?').pluck()
   }
 
   /** Embedded picture first, then a cover image file in the track's folder. */
@@ -40,6 +42,12 @@ export class CoverStore {
     }
     const folderImage = await this.folderImage(dirname(filePath))
     return folderImage ? this.store(folderImage, 'folder') : null
+  }
+
+  /** A picture the user chose (playlist covers): stored like any cover; resolves to its hash, or null. */
+  async storeImage(data: Buffer, source: Source): Promise<string | null> {
+    const hash = createHash('sha1').update(data).digest('hex')
+    return (await this.store(data, source)) != null ? hash : null
   }
 
   /** Forget per-directory lookups (call at the start of each scan so new cover files are seen). */
@@ -76,7 +84,9 @@ export class CoverStore {
   private store(data: Buffer, source: Source): Promise<number | null> {
     const hash = createHash('sha1').update(data).digest('hex')
     const known = this.hashToId.get(hash)
-    if (known != null) return Promise.resolve(known)
+    // a cache clear (Settings → Storage) may have removed it since: then it's made again
+    if (known != null && this.exists.get(known)) return Promise.resolve(known)
+    if (known != null) this.hashToId.delete(hash)
     const pending = this.inflight.get(hash)
     if (pending) return pending
 

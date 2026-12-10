@@ -5,13 +5,23 @@ import type { ThemeMode } from '@shared/settings'
 const BG = '#050506'
 const BG_LIGHT = '#e9e9ee'
 
+/** height of the caption-button strip: the full window's top bar, or the mini player's slimmer one */
+let titleBarHeight = 44
+let lastTheme: ThemeMode = 'dark'
+
 /** Keep the native parts (caption buttons, window background, native menus) in step with the app theme. */
 export function applyWindowTheme(win: BrowserWindow | null, theme: ThemeMode): void {
+  lastTheme = theme
   nativeTheme.themeSource = theme
   if (!win || win.isDestroyed()) return
   const dark = nativeTheme.shouldUseDarkColors
   win.setBackgroundColor(dark ? BG : BG_LIGHT)
-  win.setTitleBarOverlay({ color: '#00000000', symbolColor: dark ? '#d4d4d8' : '#3f3f46', height: 44 })
+  win.setTitleBarOverlay({ color: '#00000000', symbolColor: dark ? '#d4d4d8' : '#3f3f46', height: titleBarHeight })
+}
+
+export function setTitleBarHeight(win: BrowserWindow, height: number): void {
+  titleBarHeight = height
+  applyWindowTheme(win, lastTheme)
 }
 
 /**

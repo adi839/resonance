@@ -224,5 +224,44 @@ BEGIN
   DELETE FROM audio_features WHERE track_id = NEW.id;
 END;
 `
+  },
+  {
+    version: 6,
+    name: 'playlists',
+    // No release before M7 wrote playlists, so the entry table is replaced outright. An entry keeps what the
+    // song was (title, artist, album, length, ISRC): an imported song you don't have yet stays in the
+    // playlist as a placeholder and fills in when a matching file is scanned (D77); a song whose file goes
+    // away keeps its place the same way. ISRCs from tags make imported lists match exactly (D78).
+    sql: `
+DROP TABLE IF EXISTS playlist_tracks;
+CREATE TABLE playlist_entries (
+  id INTEGER PRIMARY KEY,
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL,
+  track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+  title TEXT NOT NULL, artist TEXT, album TEXT, duration_ms INTEGER, isrc TEXT,
+  added_at INTEGER NOT NULL
+);
+CREATE INDEX playlist_entries_order ON playlist_entries(playlist_id, pos);
+CREATE INDEX playlist_entries_track ON playlist_entries(track_id);
+CREATE INDEX playlist_entries_missing ON playlist_entries(playlist_id) WHERE track_id IS NULL;
+ALTER TABLE playlists ADD COLUMN source TEXT;
+ALTER TABLE tracks ADD COLUMN isrc TEXT;
+CREATE INDEX tracks_isrc ON tracks(isrc) WHERE isrc IS NOT NULL;
+`
+  },
+  {
+    version: 7,
+    name: 'online lookups',
+    // when each album / artist was last looked up online and what came of it, so a lookup that found nothing
+    // is not repeated for a month (a failed one: a week). Cleared with the cache (Settings → Storage).
+    sql: `
+CREATE TABLE online_lookups (
+  kind TEXT NOT NULL, entity_id INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('found','none','error')), looked_at INTEGER NOT NULL,
+  PRIMARY KEY (kind, entity_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS albums_artist ON albums(album_artist_id);
+`
   }
 ]

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { z } from 'zod'
 import type { EventChannel, EventContract, InvokeArgs, InvokeChannel, InvokeResult } from '@shared/ipc/contract'
 import type { DeepPartial, Settings } from '@shared/settings'
@@ -19,6 +19,27 @@ import type { SearchService } from '../services/search'
 import type { ScannerController } from '../services/scannerController'
 import type { SettingsService } from '../services/settings'
 import type { LibraryWatcher } from '../services/watcher'
+import type { PlaylistService } from '../services/playlists'
+import type { CoverStore } from '../scan/covers'
+import type { EnrichmentService } from '../services/enrichment'
+import type { StorageService } from '../services/storage'
+import type { MiniPlayer } from '../miniPlayer'
+import { ImportFormatError, parsePlaylistFile } from '@shared/core/importParsers'
+import {
+  MAX_IMPORT_ITEMS,
+  MAX_IMPORT_PLAYLISTS,
+  MAX_SMART_LIMIT,
+  MAX_SMART_RULES,
+  SMART_SORTS,
+  STORES,
+  type ImportCommitPlaylist,
+  type ImportedPlaylist,
+  type ImportPreview,
+  type ImportPreviewPlaylist,
+  type M3uExportResult,
+  type SmartRules,
+  type StoreId
+} from '@shared/playlists'
 
 type Handler<C extends InvokeChannel> = (
   ...args: InvokeArgs<C>
@@ -74,13 +95,56 @@ export interface IpcDeps {
   lyrics: LyricsService
   feedback: FeedbackService
   features: FeatureService
+  playlists: PlaylistService
+  /** covers store in main (pictures the user picks for playlists) */
+  covers: CoverStore
+  /** bumped on every library change: the worker's match index follows it */
+  libraryVersion: () => number
+  storage: StorageService
+  enrichment: EnrichmentService
+  mini: MiniPlayer
 }
 
 const none = z.tuple([])
 const int = z.number().int()
 
-/** Test hook (scripts/smoke.mjs): when set, image exports go to this folder without a save dialog. */
-export const testHooks: { exportDir: string | null } = { exportDir: null }
+/**
+ * Test hooks (scripts/smoke.mjs): when set, exports go to this folder and file pickers return these files,
+ * without dialogs.
+ */
+export const testHooks: { exportDir: string | null; openFiles: string[] | null } = { exportDir: null, openFiles: null }
+
+/** Files picked in an open dialog (or the test hook's). */
+async function pickFiles(title: string, filters: Electron.FileFilter[], multi: boolean): Promise<string[]> {
+  if (testHooks.openFiles) return testHooks.openFiles
+  const win = appWindow()
+  const opts: Electron.OpenDialogOptions = { title, filters, properties: multi ? ['openFile', 'multiSelections'] : ['openFile'] }
+  const res = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
+  return res.canceled ? [] : res.filePaths
+}
+
+/** Text files from other apps: UTF-8 (with or without BOM) or UTF-16 (Windows Notepad's "Unicode"). */
+function decodeText(buf: Buffer): string {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le')
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2))
+    swapped.swap16()
+    return swapped.toString('utf16le')
+  }
+  return buf.toString('utf8')
+}
+
+const MAX_PLAYLIST_FILE = 50 * 1024 * 1024
+const MAX_COVER_FILE = 25 * 1024 * 1024
+
+/** "Find in store" searches (D77): fixed addresses, only the query is the user's. */
+const STORE_URLS: Record<StoreId, (q: string) => string> = {
+  bandcamp: (q) => `https://bandcamp.com/search?q=${q}&item_type=t`,
+  qobuz: (q) => `https://www.qobuz.com/us-en/search?q=${q}`,
+  sevendigital: (q) => `https://us.7digital.com/search?q=${q}`,
+  apple: (q) => `https://music.apple.com/us/search?term=${q}`,
+  amazon: (q) => `https://music.amazon.com/search/${q}`
+}
 
 /** A safe file name from a suggested title ("Your 2026 · Wrapped" → "Your 2026 - Wrapped"). */
 function fileName(s: string): string {
@@ -109,7 +173,9 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
   return target
 }
 
-export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features }: IpcDeps): void {
+export function registerIpc(deps: IpcDeps): void {
+  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini } = deps
+  registerPlaylistIpc(deps)
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -147,6 +213,8 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
     scanner.reindex()
     await resync()
     broadcast('library:changed', { added: [], updated: [], removed: [] })
+    deps.playlists.invalidate()
+    broadcast('playlists:changed', deps.playlists.list())
     return repo.getFolders()
   })
 
@@ -176,6 +244,7 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
   handle('feedback:setHidden', z.tuple([int.positive(), z.boolean()]), (id, hidden) => feedback.setHidden(id, hidden))
   handle('feedback:setArtistBlocked', z.tuple([int.positive(), z.boolean()]), (id, blocked) => feedback.setArtistBlocked(id, blocked))
   handle('features:status', none, () => features.status())
+  handle('features:loudness', z.tuple([z.array(int.positive()).max(50)]), (ids) => features.loudness(ids))
   const ids = z.array(int.positive()).max(20000)
   const seedSchema = z.union([
     z.object({ type: z.enum(['track', 'artist', 'album']), id: int.positive() }),
@@ -191,9 +260,162 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
   handle('lyrics:refetch', z.tuple([int.positive()]), (id) => lyrics.refetch(id))
   handle('lyrics:setOffset', z.tuple([int.positive(), int.min(-60_000).max(60_000)]), (id, ms) => lyrics.setOffset(id, ms))
 
+  handle('app:openStore', z.tuple([z.enum(STORES), z.string().trim().min(1).max(300)]), (store, query) => {
+    void shell.openExternal(STORE_URLS[store](encodeURIComponent(query)))
+  })
   handle('app:version', none, () => app.getVersion())
+  handle('app:storage', none, () => storage.usage())
+  handle('app:clearCache', none, async () => {
+    // a scan writes covers while it runs: clearing then could take one it is about to use
+    if (scanner.getStatus().running) return { freedBytes: 0, removedCovers: 0 }
+    const result = await storage.clear()
+    enrichment.reset()
+    enrichment.kick()
+    return result
+  })
+  handle('online:status', none, () => enrichment.status())
+  handle('window:setMini', z.tuple([z.boolean()]), (on) => mini.set(on))
+  handle('window:isMini', none, () => mini.active)
   handle('app:showInFolder', z.tuple([int.min(0)]), (trackId) => {
     const path = repo.trackPath(trackId)
     if (path) shell.showItemInFolder(path)
   })
+}
+
+const ruleSchema = z.object({
+  field: z.string().max(40),
+  op: z.string().max(20),
+  value: z.union([z.string().max(200), z.number(), z.null()]),
+  value2: z.number().nullable().optional()
+})
+const rulesSchema = z.object({
+  match: z.enum(['all', 'any']),
+  rules: z.array(ruleSchema).max(MAX_SMART_RULES),
+  limit: z.number().int().positive().max(MAX_SMART_LIMIT).nullable(),
+  sort: z.enum(SMART_SORTS),
+  desc: z.boolean()
+})
+const nullableText = (max: number) => z.string().max(max).nullable()
+const importItemSchema = z.object({
+  title: z.string().max(500),
+  artist: nullableText(500),
+  album: nullableText(500),
+  durationMs: z.number().int().min(0).max(86_400_000).nullable(),
+  isrc: nullableText(20),
+  path: nullableText(2000).optional()
+})
+const importCommitSchema = z
+  .array(
+    z.object({
+      name: z.string().max(200),
+      source: z.enum(['spotify', 'csv', 'm3u', 'text', 'youtube']),
+      items: z.array(importItemSchema).max(MAX_IMPORT_ITEMS),
+      trackIds: z.array(z.number().int().positive().nullable()).max(MAX_IMPORT_ITEMS)
+    })
+  )
+  .max(MAX_IMPORT_PLAYLISTS)
+
+/** Playlists (M7): CRUD, covers, M3U export, imports (parsed here, matched in the analytics worker). */
+function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion }: IpcDeps): void {
+  const id = z.number().int().positive()
+  const idList = z.array(id).max(20000)
+  handle('playlists:list', none, () => playlists.list())
+  handle('playlists:get', z.tuple([id]), (pid) => playlists.get(pid))
+  handle(
+    'playlists:create',
+    z.tuple([
+      z.object({
+        name: z.string().max(500).optional(),
+        description: nullableText(5000).optional(),
+        kind: z.enum(['manual', 'smart']).optional(),
+        rules: rulesSchema.optional(),
+        trackIds: idList.optional()
+      })
+    ]),
+    (input) => playlists.create(input as Parameters<PlaylistService['create']>[0])
+  )
+  handle(
+    'playlists:update',
+    z.tuple([id, z.object({ name: z.string().max(500).optional(), description: nullableText(5000).optional(), rules: rulesSchema.optional() })]),
+    (pid, patch) => playlists.update(pid, patch as Parameters<PlaylistService['update']>[1])
+  )
+  handle('playlists:delete', z.tuple([id]), (pid) => playlists.remove(pid))
+  handle('playlists:addTracks', z.tuple([id, idList]), (pid, ids) => playlists.addTracks(pid, ids))
+  handle('playlists:removeEntries', z.tuple([id, idList]), (pid, ids) => playlists.removeEntries(pid, ids))
+  handle('playlists:moveEntries', z.tuple([id, idList, id.nullable()]), (pid, ids, before) => playlists.moveEntries(pid, ids, before))
+  handle('playlists:previewRules', z.tuple([rulesSchema]), (rules) => playlists.preview(rules as SmartRules))
+  handle('playlists:containing', z.tuple([id]), (trackId) => playlists.containing(trackId))
+
+  handle('playlists:chooseCover', z.tuple([id]), async (pid) => {
+    const [file] = await pickFiles('Choose a picture', [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'] }], false)
+    if (!file) return false
+    const info = await stat(file)
+    if (info.size > MAX_COVER_FILE) throw new Error('That picture is too large (25 MB at most).')
+    const hash = await covers.storeImage(await readFile(file), 'custom')
+    if (!hash) throw new Error('That picture could not be read.')
+    playlists.setCover(pid, hash)
+    return true
+  })
+  handle('playlists:clearCover', z.tuple([id]), (pid) => playlists.setCover(pid, null))
+
+  handle('playlists:exportM3u', z.tuple([id]), async (pid): Promise<M3uExportResult | null> => {
+    const out = playlists.toM3u(pid)
+    if (!out) return null
+    const name = (out.name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').trim().slice(0, 120) || 'Playlist') + '.m3u8'
+    let target: string | null
+    if (testHooks.exportDir) target = join(testHooks.exportDir, name)
+    else {
+      const win = appWindow()
+      const opts: Electron.SaveDialogOptions = {
+        title: 'Export playlist',
+        defaultPath: join(app.getPath('music'), name),
+        filters: [{ name: 'M3U playlist', extensions: ['m3u8', 'm3u'] }]
+      }
+      const res = await (win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts))
+      target = res.canceled || !res.filePath ? null : res.filePath
+    }
+    if (!target) return null
+    await writeFile(target, '\ufeff' + out.text, 'utf8')
+    return { path: target, written: out.written, skipped: out.skipped }
+  })
+
+  handle('playlists:importFiles', none, async (): Promise<ImportPreview | null> => {
+    const files = await pickFiles(
+      'Import playlists',
+      [
+        { name: 'Playlists (Spotify data, CSV, M3U, text)', extensions: ['json', 'csv', 'tsv', 'm3u', 'm3u8', 'txt'] },
+        { name: 'All files', extensions: ['*'] }
+      ],
+      true
+    )
+    if (!files.length) return null
+    const parsed: ImportedPlaylist[] = []
+    const errors: ImportPreview['errors'] = []
+    for (const file of files.slice(0, 50)) {
+      const name = basename(file)
+      try {
+        const info = await stat(file)
+        if (info.size > MAX_PLAYLIST_FILE) throw new ImportFormatError('This file is too large to be a playlist.')
+        for (const p of parsePlaylistFile(name, decodeText(await readFile(file)))) {
+          // M3U paths are relative to the playlist file
+          if (p.source === 'm3u') p.items = p.items.map((it) => (it.path && !isAbsolute(it.path) ? { ...it, path: resolve(dirname(file), it.path) } : it))
+          parsed.push(p)
+        }
+      } catch (e) {
+        errors.push({ name, message: e instanceof ImportFormatError ? e.message : 'This file could not be read.' })
+      }
+    }
+    // matched in the worker, a slice at a time so stats and recommendations keep answering meanwhile
+    const out: ImportPreviewPlaylist[] = []
+    for (const p of parsed.slice(0, MAX_IMPORT_PLAYLISTS)) {
+      const matches: ImportPreviewPlaylist['matches'] = []
+      for (let i = 0; i < p.items.length; i += 1500) {
+        const [res] = await analytics.call('matchImport', [{ ...p, items: p.items.slice(i, i + 1500) }], libraryVersion())
+        matches.push(...res.matches)
+      }
+      out.push({ ...p, matches })
+    }
+    return { playlists: out, errors }
+  })
+  handle('playlists:importCommit', z.tuple([importCommitSchema]), (list) => playlists.importPlaylists(list as ImportCommitPlaylist[]))
 }

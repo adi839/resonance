@@ -29,12 +29,23 @@ export interface ParsedTrack extends FileEntry {
   rgTrackPeak?: number
   rgAlbumGain?: number
   rgAlbumPeak?: number
+  /** International Standard Recording Code (exact matching of imported playlists, D78) */
+  isrc?: string
   compilation: boolean
   metaSource: 'tags' | 'filename' | 'mixed'
   picture?: IPicture
   /** lyrics next to or inside the file (indexed for search; shown without another read) */
   lyrics: LocalLyrics | null
   error?: string
+}
+
+/** The first well-formed ISRC ("GB-UM7-10-29604" → "GBUM71029604"). */
+export function parseIsrc(values: string[] | undefined): string | undefined {
+  for (const v of values ?? []) {
+    const code = String(v).replace(/[\s-]/g, '').toUpperCase()
+    if (/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(code)) return code
+  }
+  return undefined
 }
 
 function parseYear(date?: string): number | undefined {
@@ -130,6 +141,7 @@ export async function readTrack(entry: FileEntry): Promise<ParsedTrack> {
     rgTrackPeak: finite(c?.replayGainTrackPeak?.ratio),
     rgAlbumGain: finite(c?.replayGainAlbumGain?.dB),
     rgAlbumPeak: finite(c?.replayGainAlbumPeak?.ratio),
+    isrc: parseIsrc(c?.isrcs),
     compilation: !!c?.compilation,
     metaSource,
     picture: pickPicture(c?.picture),

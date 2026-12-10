@@ -3,6 +3,9 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { t } from '@shared/i18n'
 import type { AlbumRow, ArtistRow, PlayContext } from '@shared/types'
+import type { PlaylistSummary } from '@shared/playlists'
+import { playPlaylist } from '../../stores/playlists'
+import { PlaylistArt } from '../playlists/PlaylistArt'
 import { cn } from '../../lib/util'
 import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
@@ -108,6 +111,22 @@ export const AlbumCard = memo(function AlbumCard({ album, subtitle }: { album: A
       playLabel={t('player.playAlbum', { name: album.title })}
       menuContext={() => albumContext(album)}
       goTo={album.artistId != null ? { label: t('menu.goToArtist'), icon: <Mic2 className="h-4 w-4" />, to: `/artist/${album.artistId}` } : undefined}
+    />
+  )
+})
+
+export const PlaylistCard = memo(function PlaylistCard({ playlist }: { playlist: PlaylistSummary }) {
+  const navigate = useNavigate()
+  const playing = useContextPlaying('playlist', String(playlist.id))
+  return (
+    <CardShell
+      onOpen={() => navigate(`/playlist/${playlist.id}`)}
+      art={<PlaylistArt playlist={playlist} size={256} className="aspect-square w-full shadow-card" />}
+      title={playlist.name}
+      subtitle={`${playlist.kind === 'smart' ? t('playlists.smart') : t('kinds.playlist')} • ${t('library.songCount', { count: playlist.trackCount })}`}
+      playing={playing}
+      onPlay={() => void playPlaylist(playlist.id)}
+      playLabel={t('player.playAlbum', { name: playlist.name })}
     />
   )
 })

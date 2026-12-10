@@ -72,7 +72,7 @@ interface Basis {
 export class RecommenderService {
   private lib: Library | null = null
   private hist: History | null = null
-  private model: { lib: Library; hist: History; sim: SimilarityModel; cache: NeighborCache | null } | null = null
+  private model: { lib: Library; hist: History; ext: string; sim: SimilarityModel; cache: NeighborCache | null } | null = null
   private readonly q
 
   constructor(
@@ -105,6 +105,9 @@ export class RecommenderService {
       hidden: db.prepare<[], { id: number }>('SELECT track_id AS id FROM track_feedback WHERE hidden_at IS NOT NULL OR not_interested_at IS NOT NULL'),
       blocked: db.prepare<[], { id: number }>('SELECT artist_id AS id FROM artist_feedback WHERE not_interested_at IS NOT NULL'),
       similarArtists: db.prepare<[], { a: number; b: number; m: number }>("SELECT from_id AS a, to_id AS b, match AS m FROM external_similar WHERE kind = 'artist'"),
+      artistTags: db.prepare<[], { a: number; tag: string }>("SELECT entity_id AS a, tag FROM external_tags WHERE kind = 'artist' ORDER BY entity_id, weight DESC"),
+      // moved by the online lookups (services/enrichment.ts) whenever they stored a batch
+      extSig: db.prepare<[], { v: string }>("SELECT value_json AS v FROM kv WHERE key = 'external.version'"),
       mixes: db.prepare<[], MixRow>(
         `SELECT id, kind, slot, explanation_json AS explanation, seed_json AS basis, cold_start AS cold, generated_at AS generatedAt, valid_until AS validUntil
          FROM mixes ORDER BY id`
@@ -195,7 +198,8 @@ export class RecommenderService {
     const lib = this.library()
     const hist = this.history()
     const fb = this.feedback()
-    if (!this.model || this.model.lib !== lib || this.model.hist !== hist) {
+    const ext = this.q.extSig.get()?.v ?? '0'
+    if (!this.model || this.model.lib !== lib || this.model.hist !== hist || this.model.ext !== ext) {
       const artistSimilar = new Map<number, Map<number, number>>()
       for (const r of this.q.similarArtists.all()) {
         for (const [a, b] of [
@@ -207,7 +211,13 @@ export class RecommenderService {
           m.set(b, Math.max(m.get(b) ?? 0, r.m))
         }
       }
-      this.model = { lib, hist, sim: new SimilarityModel({ tracks: lib.tracks, features: lib.features, co: hist.co, artistSimilar }), cache: null }
+      const artistTags = new Map<number, string[]>()
+      for (const r of this.q.artistTags.all()) {
+        let list = artistTags.get(r.a)
+        if (!list) artistTags.set(r.a, (list = []))
+        list.push(r.tag)
+      }
+      this.model = { lib, hist, ext, sim: new SimilarityModel({ tracks: lib.tracks, features: lib.features, co: hist.co, artistSimilar, artistTags }), cache: null }
     }
     const sim = this.model.sim
     const ctx: TasteContext = {

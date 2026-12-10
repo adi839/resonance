@@ -8,6 +8,7 @@ import { initPlayer } from './stores/player'
 import { initPlayerPersistence } from './stores/playerPersist'
 import { initFeedback } from './stores/feedback'
 import { initRecsQueue } from './stores/recs'
+import { initPlaylists } from './stores/playlists'
 import { initSettingsSync } from './stores/settings'
 
 async function boot(): Promise<void> {
@@ -16,7 +17,8 @@ async function boot(): Promise<void> {
   initPlayer()
   initLibrarySync()
   initFeedback()
-initRecsQueue()
+  initPlaylists()
+  initRecsQueue()
   initPlayerPersistence()
   initDesktopBridge()
   createRoot(document.getElementById('root')!).render(

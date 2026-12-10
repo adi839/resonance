@@ -18,6 +18,19 @@ export function formatLongDuration(ms: number): string {
   return h > 0 ? t('time.hoursMinutes', { h, m }) : t('time.minutes', { m })
 }
 
+/** 1.2 MB, 340 KB, 2.4 GB (decimal units, as Windows Explorer shows sizes in its status bar) */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1000) return `${Math.max(0, Math.round(bytes || 0))} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = bytes / 1000
+  let i = 0
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000
+    i++
+  }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1).replace(/\.0$/, '')} ${units[i]}`
+}
+
 export function formatRelative(ts: number | null | undefined, now = Date.now()): string {
   if (!ts) return ''
   const diff = Math.max(0, now - ts)

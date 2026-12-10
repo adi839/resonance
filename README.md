@@ -3,7 +3,14 @@
 A premium desktop music player for **your own music files** on Windows. No streaming, no account:
 point it at your music folders and it builds a beautiful, fast library that works completely offline.
 
-![Resonance icon](build/icon.png)
+![Home](docs/screenshots/home.png)
+
+| | |
+|---|---|
+| ![Album page](docs/screenshots/album.png) | ![Now Playing with synced lyrics](docs/screenshots/now-playing.png) |
+| ![A playlist](docs/screenshots/playlist.png) | ![Equalizer and playback settings](docs/screenshots/settings-playback.png) |
+
+<p align="center"><img src="docs/screenshots/mini-player.png" alt="The mini player" width="320"></p>
 
 ## Download and install
 
@@ -14,19 +21,33 @@ point it at your music folders and it builds a beautiful, fast library that work
 3. The installer is not code-signed, so Windows SmartScreen may show *"Windows protected your PC"*:
    click **More info → Run anyway**.
 
-Your library database, listening history and cover cache live in `%APPDATA%\Resonance`. Uninstalling
-keeps them, so reinstalling picks up where you left off; delete that folder to remove them too.
+Your library database, listening history, playlists and cover cache live in `%APPDATA%\Resonance`.
+Uninstalling keeps them, so reinstalling picks up where you left off; delete that folder to remove them too.
+Updating is the same as installing: run the newer installer over the old version.
 
 ## What it does
 
 - **Library**: scans your folders (MP3, FLAC, M4A/AAC, OGG, Opus, WAV) and keeps watching them; albums,
-  artists, genres and folders; embedded covers; untagged files get artist and title from the file name.
-  Handles libraries of 20,000+ songs without stutter.
-- **Playback**: gapless two-deck engine; a queue with *Play next* / *Add to queue*; a shuffle that spreads
-  artists and albums out; repeat; media keys, taskbar buttons and a tray icon; picks up where you left off.
+  artists, genres and folders; embedded and folder covers; untagged files get artist and title from the
+  file name. Handles libraries of 20,000+ songs without stutter.
+- **Playback**: gapless two-deck engine, **crossfade** (0–12 s; an album played in order stays gapless),
+  **volume normalisation** (ReplayGain tags, or the measured loudness for songs without them) and a
+  **10-band equalizer** with presets that never clips. A queue with *Play next* / *Add to queue*, a shuffle
+  that spreads artists and albums out, repeat, media keys, taskbar buttons and a tray icon; picks up where
+  you left off.
+- **Mini player**: a small always-on-top window with the cover and controls. **Ctrl+Shift+M** or the
+  button in the player bar.
+- **Playlists**: create, rename, describe and give them a picture; add songs from any right-click menu or
+  by dragging a song onto a playlist in the sidebar; reorder by dragging. **Smart playlists** fill
+  themselves from rules (genre, artist, year, plays, skips, BPM, date added, last played, liked…).
+  Export any playlist as an `.m3u8` file other players open.
+- **Import playlists** from Spotify, YouTube Music and other players: Resonance reads the **song list** and
+  matches it to the files you already have. Songs you don't have stay in the playlist as placeholders, fill
+  in by themselves when the file shows up in your music folders, and *Find in store* searches Bandcamp,
+  Qobuz, 7digital, Apple Music or Amazon Music for them. **Resonance never downloads music.**
 - **Looks**: colours taken from the album art, full-screen Now Playing with a subtle visualizer, smooth
   animations, dark and light themes. Press **?** for keyboard shortcuts.
-- **Search**: instant, typo-tolerant search across songs, albums, artists, genres and **lyrics**.
+- **Search**: instant, typo-tolerant search across songs, albums, artists, genres, playlists and **lyrics**.
 - **History and stats**: listening history, top songs, artists, albums and genres for 4 weeks / 6 months /
   all time, a listening heatmap, streaks, and a *Wrapped* story for any year or month, exportable as images.
 - **Lyrics**: synced lyrics from `.lrc` files next to your songs, from tags inside the files, or from
@@ -38,16 +59,34 @@ keeps them, so reinstalling picks up where you left off; delete that folder to r
   **Smart Shuffle** (press shuffle twice) that mixes in songs you might like, marked ✨. Like songs with
   the heart or **L**; hide songs or artists from recommendations. Resonance listens to your songs in the
   background (tempo, key, sound) so recommendations match how music feels; all of it runs on your computer.
+- **Optional online extras** (Settings → Online features): lyrics from LRCLIB, missing album covers from
+  MusicBrainz and the Cover Art Archive, and similar artists and tags from Last.fm with your own free API
+  key, which make recommendations better. **Settings → Storage** shows what Resonance keeps on disk and
+  clears the cache.
 
-Coming next: playlists and smart playlists; importing playlists from Spotify or YouTube Music (song lists
-only, matched to the files you already have); equalizer and mini-player.
+### Importing a playlist
+
+1. Get the playlist as a file:
+   - **Spotify**: Account → Privacy settings → *Download your data* (account data). When the e-mail
+     arrives, unzip it; your playlists are in `Playlist1.json` (and `Playlist2.json`…).
+   - **YouTube Music, Apple Music and others**: export the playlist to CSV with a converter (for example
+     TuneMyMusic), or use an `.m3u`/`.m3u8` file from another player, or a text file with one
+     `Artist - Title` per line.
+2. In Resonance: **+** next to *Playlists* in the sidebar → **Import playlists…**, and pick one or more files.
+3. Check the matches (songs it isn't sure about are shown for you to confirm), then **Import**.
 
 ## Privacy
 
-Everything stays on your computer, recommendations included. The only online feature so far is the lyrics lookup, which sends a
-song's title, artist, album and length to LRCLIB. Switch it, or all online features, off in
-**Settings → Online features** and Resonance never touches the network. Your audio files are never
-modified.
+Everything stays on your computer, recommendations included. Online features are optional, each has its
+own switch, and **Settings → Online features → Use online services** turns all of them off: Resonance then
+never touches the network. When they are on, only what a lookup needs is sent:
+
+- lyrics: a song's title, artist, album and length, to LRCLIB;
+- album covers: the album's title and artist, to MusicBrainz, then the Cover Art Archive for the picture;
+- Last.fm (only if you enter an API key): artist names.
+
+If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
+apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified.
 
 ## Build from source
 
@@ -66,7 +105,14 @@ than 260 characters.
 
 End-to-end checks against the built app: `npm run fixtures` (generates test songs), `npm run build`,
 then `npm run smoke`; `node scripts/scale.mjs` checks a 20,000-song library
-(`npm run fixtures -- --bulk 20000` first).
+(`npm run fixtures -- --bulk 20000` first). `node scripts/screenshots.mjs` (after a smoke run) retakes the
+screenshots above. The tests never reach the real online services: they run against local mock servers.
+
+## Not in this version
+
+- Editing tags (planned as an option that always asks before changing a file).
+- Connecting a Spotify account or pasting a YouTube Music link to import from: import works from files.
+- Selecting several songs at once in a list (add whole albums, artists or playlists from their menus).
 
 ## Documentation
 

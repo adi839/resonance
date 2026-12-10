@@ -1,4 +1,5 @@
 import type { AnalysisStatus } from '../analysis'
+import type { ClearCacheResult, OnlineStatus, StorageUsage } from '../online'
 import type {
   AlbumRow,
   ArtistRow,
@@ -28,6 +29,19 @@ import type {
   WrappedPeriod
 } from '../types'
 import type { DeepPartial, Settings } from '../settings'
+import type {
+  AddResult,
+  ImportCommitPlaylist,
+  ImportPreview,
+  M3uExportResult,
+  PlaylistCreate,
+  PlaylistDetail,
+  PlaylistPatch,
+  PlaylistSummary,
+  RulesPreview,
+  SmartRules,
+  StoreId
+} from '../playlists'
 
 /**
  * Request/response channels (renderer → main, ipcRenderer.invoke).
@@ -61,6 +75,8 @@ export interface InvokeContract {
   'feedback:setHidden': [[trackId: number, hidden: boolean], void]
   'feedback:setArtistBlocked': [[artistId: number, blocked: boolean], void]
   'features:status': [[], AnalysisStatus]
+  /** analysed loudness (RMS dBFS) of songs, for normalising songs without ReplayGain tags */
+  'features:loudness': [[number[]], [number, number][]]
   'recs:home': [[], MixSummary[]]
   'recs:mix': [[key: string], MixDetail | null]
   'recs:radio': [[seed: RadioSeed, opts: { count: number; exclude: number[] }], RadioResult]
@@ -69,8 +85,29 @@ export interface InvokeContract {
   'lyrics:get': [[trackId: number], LyricsResult]
   'lyrics:refetch': [[trackId: number], LyricsResult]
   'lyrics:setOffset': [[trackId: number, ms: number], void]
+  'playlists:list': [[], PlaylistSummary[]]
+  'playlists:get': [[id: number], PlaylistDetail | null]
+  'playlists:create': [[input: PlaylistCreate], PlaylistSummary]
+  'playlists:update': [[id: number, patch: PlaylistPatch], void]
+  'playlists:delete': [[id: number], void]
+  'playlists:addTracks': [[id: number, trackIds: number[]], AddResult]
+  'playlists:removeEntries': [[id: number, entryIds: number[]], void]
+  'playlists:moveEntries': [[id: number, entryIds: number[], beforeEntryId: number | null], void]
+  'playlists:chooseCover': [[id: number], boolean]
+  'playlists:clearCover': [[id: number], void]
+  'playlists:exportM3u': [[id: number], M3uExportResult | null]
+  'playlists:importFiles': [[], ImportPreview | null]
+  'playlists:importCommit': [[playlists: ImportCommitPlaylist[]], number[]]
+  'playlists:previewRules': [[rules: SmartRules], RulesPreview]
+  'playlists:containing': [[trackId: number], number[]]
   'app:version': [[], string]
   'app:showInFolder': [[trackId: number], void]
+  'app:openStore': [[store: StoreId, query: string], void]
+  'app:storage': [[], StorageUsage]
+  'app:clearCache': [[], ClearCacheResult]
+  'online:status': [[], OnlineStatus]
+  'window:setMini': [[on: boolean], void]
+  'window:isMini': [[], boolean]
 }
 
 /** Events (main → renderer). */
@@ -87,6 +124,12 @@ export interface EventContract {
   'feedback:changed': FeedbackState
   /** background audio analysis progressed or paused/resumed */
   'features:progress': AnalysisStatus
+  /** a playlist was created, changed or deleted (any window); the full list */
+  'playlists:changed': PlaylistSummary[]
+  /** online lookups (covers, Last.fm) progressed or stopped */
+  'online:status': OnlineStatus
+  /** the window became the mini player, or the full window again */
+  'window:mini': boolean
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -165,6 +208,8 @@ export interface ResonanceApi {
   features: {
     status(): Promise<AnalysisStatus>
     onProgress(cb: (s: AnalysisStatus) => void): Unsubscribe
+    /** [trackId, RMS dBFS] for the analysed songs among `ids` (≤ 50) */
+    loudness(ids: number[]): Promise<[number, number][]>
   }
   lyrics: {
     /** local sources first, then LRCLIB when online lyrics are on; cached per track */
@@ -174,9 +219,47 @@ export interface ResonanceApi {
     /** per-track sync adjustment in ms ("+" = lyrics sooner) */
     setOffset(trackId: number, ms: number): Promise<void>
   }
+  playlists: {
+    list(): Promise<PlaylistSummary[]>
+    get(id: number): Promise<PlaylistDetail | null>
+    create(input: PlaylistCreate): Promise<PlaylistSummary>
+    update(id: number, patch: PlaylistPatch): Promise<void>
+    delete(id: number): Promise<void>
+    /** at the end; songs already there are skipped */
+    addTracks(id: number, trackIds: number[]): Promise<AddResult>
+    removeEntries(id: number, entryIds: number[]): Promise<void>
+    /** move entries (in their order) to just before another entry, or to the end (null) */
+    moveEntries(id: number, entryIds: number[], beforeEntryId: number | null): Promise<void>
+    /** pick a picture for the playlist (file dialog); false when cancelled */
+    chooseCover(id: number): Promise<boolean>
+    clearCover(id: number): Promise<void>
+    /** save as .m3u8 (file dialog) */
+    exportM3u(id: number): Promise<M3uExportResult | null>
+    /** pick playlist files (Spotify data, CSV, M3U, text) and match their songs to the library */
+    importFiles(): Promise<ImportPreview | null>
+    importCommit(playlists: ImportCommitPlaylist[]): Promise<number[]>
+    previewRules(rules: SmartRules): Promise<RulesPreview>
+    /** manual playlists that already contain the song */
+    containing(trackId: number): Promise<number[]>
+    onChanged(cb: (list: PlaylistSummary[]) => void): Unsubscribe
+  }
   app: {
     version(): Promise<string>
     showInFolder(trackId: number): Promise<void>
+    /** search a music store for a song you don't have, in the browser */
+    openStore(store: StoreId, query: string): Promise<void>
+    /** Settings → Storage */
+    storage(): Promise<StorageUsage>
+    clearCache(): Promise<ClearCacheResult>
     platform: string
+  }
+  online: {
+    status(): Promise<OnlineStatus>
+    onStatus(cb: (s: OnlineStatus) => void): Unsubscribe
+  }
+  window: {
+    setMini(on: boolean): Promise<void>
+    isMini(): Promise<boolean>
+    onMini(cb: (mini: boolean) => void): Unsubscribe
   }
 }

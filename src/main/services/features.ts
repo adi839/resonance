@@ -70,6 +70,10 @@ export class FeatureService {
     private opts: FeatureServiceOptions
   ) {
     this.q = {
+      loudness: db.prepare<[string], { id: number; db: number }>(
+        `SELECT f.track_id AS id, f.loudness_lufs AS db FROM json_each(?) j JOIN audio_features f ON f.track_id = j.value
+         WHERE f.error IS NULL AND f.loudness_lufs IS NOT NULL`
+      ),
       pending: db.prepare<[number, number], { id: number }>(
         `SELECT t.id FROM tracks t
          LEFT JOIN audio_features f ON f.track_id = t.id AND f.version = ?
@@ -124,6 +128,12 @@ export class FeatureService {
     if (this.onBattery) return 'battery'
     if (this.opts.busy()) return 'scanning'
     return null
+  }
+
+  /** [trackId, RMS dBFS] of analysed songs among `ids`: the normalisation fallback for untagged songs (D158). */
+  loudness(ids: number[]): [number, number][] {
+    if (!ids.length) return []
+    return this.q.loudness.all(JSON.stringify(ids)).map((r) => [r.id, r.db])
   }
 
   status(): AnalysisStatus {

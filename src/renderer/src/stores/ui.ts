@@ -12,6 +12,8 @@ export type NowPlayingLyrics = 'auto' | 'on' | 'off'
 /** Transient view state (not persisted): overlays that sit above the routed pages. */
 interface UiState {
   nowPlaying: boolean
+  /** the window is the mini player (main decides; this follows `window:mini`) */
+  mini: boolean
   shortcuts: boolean
   wrapped: WrappedTarget | null
   npLyrics: NowPlayingLyrics
@@ -23,6 +25,7 @@ interface UiState {
 
 export const useUi = create<UiState>((set) => ({
   nowPlaying: false,
+  mini: false,
   shortcuts: false,
   wrapped: null,
   npLyrics: 'auto',
