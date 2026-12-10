@@ -171,6 +171,14 @@ export interface SearchHit {
   score: number
 }
 
+/** A song whose stored lyrics match the query (and whose title, artist and album don't). */
+export interface LyricsSearchHit {
+  id: number
+  score: number
+  /** the matching line, as written */
+  line: string
+}
+
 export interface SearchResults {
   query: string
   top: SearchHit | null
@@ -178,6 +186,8 @@ export interface SearchResults {
   albums: SearchHit[]
   artists: SearchHit[]
   genres: SearchHit[]
+  /** songs found through their lyrics (M5): only lyrics already stored locally are searched */
+  lyrics: LyricsSearchHit[]
   tookMs: number
   /** the typo/substring index was consulted */
   usedTrigram: boolean
@@ -294,4 +304,31 @@ export interface ExportRect {
   y: number
   width: number
   height: number
+}
+
+/* ───────── Lyrics (M5) ───────── */
+
+export type { LrcLine, LrcWord } from './core/lrc'
+
+/** where the lyrics came from (brief §F order: sidecar → embedded synced → LRCLIB → plain) */
+export type LyricsSource = 'lrc_file' | 'sylt' | 'embedded_lrc' | 'uslt' | 'lrclib'
+/** why there are no synced lyrics */
+export type LyricsMiss = 'not_found' | 'offline' | 'error' | 'unavailable'
+
+export interface LyricsResult {
+  trackId: number
+  source: LyricsSource | null
+  synced: boolean
+  /** synced lines, times as written (apply offsetMs + userOffsetMs when looking up) */
+  lines: import('./core/lrc').LrcLine[]
+  /** unsynced text (also the text of synced lyrics, for search and copy) */
+  plain: string | null
+  instrumental: boolean
+  hasWordTiming: boolean
+  /** the lyrics' own [offset:] tag; "+" = show sooner */
+  offsetMs: number
+  /** the user's per-track adjustment, same direction */
+  userOffsetMs: number
+  /** set when nothing synced was found: why (offline = online lyrics are off) */
+  miss: LyricsMiss | null
 }

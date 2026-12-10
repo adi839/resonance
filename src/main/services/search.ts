@@ -1,6 +1,6 @@
 import { matchScore, trigrams } from '@shared/core/fuzzy'
 import { normalize } from '@shared/core/normalize'
-import type { SearchHit, SearchKind, SearchResults } from '@shared/types'
+import type { LyricsSearchHit, SearchHit, SearchKind, SearchResults } from '@shared/types'
 import type { DB } from '../db/connection'
 import { fromRowid, ROWID_SPAN, rowidOf } from '../db/searchIndex'
 
@@ -15,8 +15,37 @@ const POPULARITY_STEP = 0.012
 const POPULARITY_MAX = 0.04
 /** Below this many word/prefix hits the trigram index is asked too (ARCHITECTURE §3). */
 const TRIGRAM_BELOW = 10
+/**
+ * Lyrics (M5, D130): a query of at least this many characters is also looked up in stored lyrics, as a phrase
+ * (its last word a prefix), then as all-words-anywhere. Lyric matches get a fixed base score: they are listed apart
+ * ("From lyrics") and never become the top result.
+ */
+const LYRICS_MIN_QUERY = 3
+const LYRICS_CANDIDATES = 60
+const LYRICS_LIMIT = 10
+const LYRICS_PHRASE_SCORE = 0.4
+const LYRICS_WORDS_SCORE = 0.3
 
 const quote = (s: string): string => `"${s.replace(/"/g, '""')}"`
+
+/** The lyrics line that holds the (normalised) query, else the one with most of its words. */
+export function matchingLine(plain: string, q: string): string {
+  const words = q.split(' ')
+  let best = ''
+  let bestN = 0
+  for (const raw of plain.split('\n')) {
+    const line = raw.trim()
+    if (!line) continue
+    const n = normalize(line)
+    if (n.includes(q)) return line
+    const count = words.filter((w) => n.includes(w)).length
+    if (count > bestN || !best) {
+      if (count > bestN) bestN = count
+      if (count > 0 || !best) best = line
+    }
+  }
+  return best
+}
 
 type Row = { rowid: number; p: string; s: string }
 
@@ -36,6 +65,8 @@ export class SearchService {
   private tri
   private byRowid
   private plays
+  private lyricRows
+  private lyricText
 
   constructor(db: DB) {
     this.titled = db.prepare(
@@ -49,6 +80,8 @@ export class SearchService {
     this.tri = db.prepare('SELECT rowid, bm25(search_tri) AS r FROM search_tri WHERE search_tri MATCH ? ORDER BY r LIMIT 300')
     this.byRowid = db.prepare('SELECT primary_text AS p, secondary_text AS s FROM search_fts WHERE rowid = ?')
     this.plays = db.prepare('SELECT play_count AS n FROM track_stats WHERE track_id = ?')
+    this.lyricRows = db.prepare('SELECT rowid FROM lyrics_fts WHERE lyrics_fts MATCH ? LIMIT ?')
+    this.lyricText = db.prepare('SELECT plain FROM lyrics WHERE track_id = ?')
   }
 
   private popularity(trackId: number): number {
@@ -56,10 +89,39 @@ export class SearchService {
     return r && r.n > 0 ? Math.min(POPULARITY_MAX, POPULARITY_STEP * Math.log2(1 + r.n)) : 0
   }
 
+  /** Songs whose stored lyrics contain the query, with the line that matched; songs already found by name are left out. */
+  private lyrics(q: string, found: Set<number>): LyricsSearchHit[] {
+    const base = new Map<number, number>()
+    // a one-letter word is matched whole, not as a prefix: the prefix index starts at two letters, and expanding
+    // "t*" over every lyric word took ~20 ms at 20k songs
+    const words = q.split(' ')
+    const prefixed = (w: string): string => (w.length >= 2 ? `${quote(w)}*` : quote(w))
+    const phrase = words[words.length - 1].length >= 2 ? `${quote(q)}*` : quote(q)
+    const allWords = words.map(prefixed).join(' ')
+    try {
+      for (const r of this.lyricRows.all(phrase, LYRICS_CANDIDATES) as { rowid: number }[]) base.set(r.rowid, LYRICS_PHRASE_SCORE)
+      if (base.size < LYRICS_LIMIT && words.length > 1) {
+        for (const r of this.lyricRows.all(allWords, LYRICS_CANDIDATES) as { rowid: number }[]) {
+          if (!base.has(r.rowid)) base.set(r.rowid, LYRICS_WORDS_SCORE)
+        }
+      }
+    } catch {
+      return []
+    }
+    const hits: LyricsSearchHit[] = []
+    for (const [id, score] of base) {
+      if (!found.has(id)) hits.push({ id, score: score + this.popularity(id), line: '' })
+    }
+    hits.sort((a, b) => b.score - a.score)
+    const top = hits.slice(0, LYRICS_LIMIT)
+    for (const h of top) h.line = matchingLine((this.lyricText.get(h.id) as { plain: string | null } | undefined)?.plain ?? '', q)
+    return top
+  }
+
   query(raw: string): SearchResults {
     const t0 = performance.now()
     const q = normalize(raw)
-    const empty: SearchResults = { query: raw, top: null, tracks: [], albums: [], artists: [], genres: [], tookMs: 0, usedTrigram: false }
+    const empty: SearchResults = { query: raw, top: null, tracks: [], albums: [], artists: [], genres: [], lyrics: [], tookMs: 0, usedTrigram: false }
     if (!q) return empty
 
     const cands = new Map<number, { p: string; s: string; order: number }>()
@@ -119,6 +181,7 @@ export class SearchService {
       albums: groups.album,
       artists: groups.artist,
       genres: groups.genre,
+      lyrics: q.length >= LYRICS_MIN_QUERY ? this.lyrics(q, new Set(groups.track.map((h) => h.id))) : [],
       tookMs: Math.round((performance.now() - t0) * 10) / 10,
       usedTrigram
     }

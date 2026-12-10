@@ -1,0 +1,200 @@
+import type { DB } from '../db/connection'
+
+/**
+ * The one way out to the internet (D46, brief: "every network call is optional, has a timeout, is cached,
+ * and is rate-limited; the app must work 100% offline"):
+ * - the online master switch: off → `OfflineError` before anything leaves the machine (cached answers
+ *   are still served, they are local data);
+ * - per-host pacing: one request at a time, starts spaced by the host's interval (LRCLIB 350 ms, MB/CAA 1 s);
+ * - an 8 s timeout (AbortController);
+ * - 429 / 503 honour `Retry-After`: the host is blocked until then and callers fail fast instead of queueing;
+ * - `http_cache` with a TTL chosen per status by the caller; identical requests in flight share one fetch.
+ * Only what a lookup needs is sent (artist / title / album / duration), with an app User-Agent (D48).
+ */
+
+export class OfflineError extends Error {
+  constructor() {
+    super('Online features are turned off')
+    this.name = 'OfflineError'
+  }
+}
+
+export class NetError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly retryAfterMs?: number
+  ) {
+    super(message)
+    this.name = 'NetError'
+  }
+}
+
+export interface NetResponse<T> {
+  status: number
+  body: T | null
+  cached: boolean
+}
+
+export interface GetOptions {
+  /** how long to keep an answer with this status (ms); 0 = don't cache it. Only 2xx and 404 are ever cached. */
+  ttl: (status: number) => number
+  /** skip the cache (a user-requested "search again"), still storing the fresh answer */
+  bypassCache?: boolean
+}
+
+/** The subset of `fetch` used here, so tests (and Electron's `net.fetch`) can stand in. */
+export type FetchFn = (
+  url: string,
+  init: { headers: Record<string, string>; signal: AbortSignal }
+) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>
+
+export interface NetClientOptions {
+  fetch: FetchFn
+  /** the online master switch */
+  online: () => boolean
+  userAgent: () => string
+  timeoutMs?: number
+  /** minimum spacing between request starts, per host */
+  intervals?: Record<string, number>
+  now?: () => number
+}
+
+export const DEFAULT_TIMEOUT_MS = 8000
+export const HOST_INTERVALS: Record<string, number> = {
+  'lrclib.net': 350,
+  'musicbrainz.org': 1000,
+  'coverartarchive.org': 1000,
+  'ws.audioscrobbler.com': 500
+}
+const DEFAULT_INTERVAL_MS = 1000
+/** a queued request gives up rather than wait longer than this for a Retry-After block to lift */
+const MAX_WAIT_MS = 2000
+const DEFAULT_RETRY_AFTER_MS = 30_000
+
+interface HostState {
+  chain: Promise<unknown>
+  nextAt: number
+  blockedUntil: number
+}
+
+export function parseRetryAfter(value: string | null, now: number): number {
+  if (!value) return DEFAULT_RETRY_AFTER_MS
+  const secs = Number(value)
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000)
+  const at = Date.parse(value)
+  return Number.isFinite(at) ? Math.max(0, at - now) : DEFAULT_RETRY_AFTER_MS
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+export class NetClient {
+  readonly stats = { requests: 0, cacheHits: 0, offline: 0, errors: 0 }
+  private hosts = new Map<string, HostState>()
+  private inflight = new Map<string, Promise<NetResponse<unknown>>>()
+  private readCache
+  private writeCache
+  private now: () => number
+
+  constructor(
+    db: DB,
+    private opts: NetClientOptions
+  ) {
+    this.now = opts.now ?? Date.now
+    this.readCache = db.prepare('SELECT status, body FROM http_cache WHERE key = ? AND expires_at > ?')
+    this.writeCache = db.prepare('INSERT OR REPLACE INTO http_cache (key, status, body, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+    // expired entries are dead weight
+    db.prepare('DELETE FROM http_cache WHERE expires_at <= ?').run(this.now())
+  }
+
+  async getJson<T>(url: string, o: GetOptions): Promise<NetResponse<T>> {
+    if (!o.bypassCache) {
+      const hit = this.readCache.get(url, this.now()) as { status: number; body: string | null } | undefined
+      if (hit) {
+        this.stats.cacheHits++
+        return { status: hit.status, body: hit.body ? (JSON.parse(hit.body) as T) : null, cached: true }
+      }
+    }
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    const running = this.inflight.get(url)
+    if (running) return running as Promise<NetResponse<T>>
+    const p = this.queue(new URL(url).hostname, () => this.fetchOnce<T>(url, o)).finally(() => this.inflight.delete(url))
+    this.inflight.set(url, p)
+    return p
+  }
+
+  /** One request at a time per host, starts spaced by the host's interval. */
+  private queue<T>(host: string, task: () => Promise<T>): Promise<T> {
+    let h = this.hosts.get(host)
+    if (!h) {
+      h = { chain: Promise.resolve(), nextAt: 0, blockedUntil: 0 }
+      this.hosts.set(host, h)
+    }
+    const state = h
+    const interval = this.opts.intervals?.[host] ?? HOST_INTERVALS[host] ?? DEFAULT_INTERVAL_MS
+    const run = async (): Promise<T> => {
+      const now = this.now()
+      if (state.blockedUntil - now > MAX_WAIT_MS) throw new NetError(`${host} asked to wait`, 429, state.blockedUntil - now)
+      const wait = Math.max(state.nextAt, state.blockedUntil) - now
+      if (wait > 0) await sleep(wait)
+      state.nextAt = this.now() + interval
+      return task()
+    }
+    const p = state.chain.then(run, run)
+    state.chain = p.catch(() => undefined)
+    return p
+  }
+
+  private async fetchOnce<T>(url: string, o: GetOptions): Promise<NetResponse<T>> {
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    this.stats.requests++
+    let res: Awaited<ReturnType<FetchFn>>
+    let text: string
+    try {
+      res = await this.opts.fetch(url, { headers: { 'User-Agent': this.opts.userAgent(), Accept: 'application/json' }, signal: ctrl.signal })
+      text = await res.text()
+    } catch (e) {
+      this.stats.errors++
+      throw new NetError(ctrl.signal.aborted ? 'timed out' : `network error: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      clearTimeout(timer)
+    }
+    const { status } = res
+    if (status === 429 || status === 503) {
+      const ms = parseRetryAfter(res.headers.get('retry-after'), this.now())
+      const host = this.hosts.get(new URL(url).hostname)
+      if (host) host.blockedUntil = this.now() + ms
+      this.stats.errors++
+      throw new NetError(`HTTP ${status}`, status, ms)
+    }
+    if (!(status >= 200 && status < 300) && status !== 404) {
+      this.stats.errors++
+      throw new NetError(`HTTP ${status}`, status)
+    }
+    let body: T | null = null
+    if (text) {
+      try {
+        body = JSON.parse(text) as T
+      } catch {
+        if (status !== 404) {
+          this.stats.errors++
+          throw new NetError('invalid JSON', status)
+        }
+      }
+    }
+    const ttl = o.ttl(status)
+    if (ttl > 0) {
+      const now = this.now()
+      this.writeCache.run(url, status, body == null ? null : JSON.stringify(body), now, now + ttl)
+    }
+    return { status, body, cached: false }
+  }
+}

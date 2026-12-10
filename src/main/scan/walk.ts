@@ -1,12 +1,16 @@
 import { readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { isAudioPath } from '@shared/core/audioFormats'
 
 export interface FileEntry {
   path: string
   size: number
   mtimeMs: number
+  /** a `.lrc` with the same name sits next to it (from the directory listing; unknown for watcher batches) */
+  hasLrc?: boolean
 }
+
+const baseKey = (name: string): string => name.slice(0, name.length - extname(name).length).toLowerCase()
 
 const SKIP_DIRS = /^(\$RECYCLE\.BIN|System Volume Information|node_modules|\.git|\.Trash-\d+|@eaDir)$/i
 const DIR_CONCURRENCY = 16
@@ -30,18 +34,25 @@ export async function walk(root: string): Promise<FileEntry[]> {
       return // unreadable or vanished
     }
     const files: string[] = []
+    const names: string[] = []
+    const lrc = new Set<string>()
     for (const ent of entries) {
       if (ent.isDirectory()) {
         if (!ent.name.startsWith('.') && !SKIP_DIRS.test(ent.name)) queue.push(join(dir, ent.name))
-      } else if (ent.isFile() && isAudioPath(ent.name)) {
-        files.push(join(dir, ent.name))
+      } else if (ent.isFile()) {
+        if (isAudioPath(ent.name)) {
+          files.push(join(dir, ent.name))
+          names.push(ent.name)
+        } else if (/\.lrc$/i.test(ent.name)) lrc.add(baseKey(ent.name))
       }
     }
     for (let i = 0; i < files.length; i += STAT_BATCH) {
       const batch = files.slice(i, i + STAT_BATCH)
       const stats = await Promise.allSettled(batch.map((f) => stat(f)))
       stats.forEach((r, j) => {
-        if (r.status === 'fulfilled') out.push({ path: batch[j], size: r.value.size, mtimeMs: Math.floor(r.value.mtimeMs) })
+        if (r.status === 'fulfilled') {
+          out.push({ path: batch[j], size: r.value.size, mtimeMs: Math.floor(r.value.mtimeMs), hasLrc: lrc.size > 0 && lrc.has(baseKey(names[i + j])) })
+        }
       })
     }
   }

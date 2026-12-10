@@ -5,7 +5,7 @@ import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet }
 import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { Toaster } from './components/common/Toaster'
 import { PlayerBar } from './components/layout/PlayerBar'
-import { RightPanel } from './components/layout/RightPanel'
+import { RightPanel, toggleLyricsPanel } from './components/layout/RightPanel'
 import { ScrollArea } from './components/layout/ScrollArea'
 import { Sidebar } from './components/layout/Sidebar'
 import { TopBar } from './components/layout/TopBar'
@@ -17,6 +17,7 @@ import { LibraryPage } from './pages/LibraryPage'
 import { SearchPage } from './pages/SearchPage'
 import { useDynamicColor } from './lib/dynamicColor'
 import { useThemeMode } from './lib/theme'
+import { toggleNowPlayingLyrics } from './stores/lyrics'
 import { usePlayer } from './stores/player'
 import { useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
@@ -74,6 +75,13 @@ function useShortcuts(): void {
       if (plain && e.key.toLowerCase() === 'f' && !e.shiftKey) {
         e.preventDefault()
         ui.setNowPlaying(!ui.nowPlaying)
+        return
+      }
+      // Ctrl+L: plain L is "like" (brief; D56)
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyL') {
+        e.preventDefault()
+        if (ui.nowPlaying) toggleNowPlayingLyrics()
+        else toggleLyricsPanel()
         return
       }
       if (e.key === '?' && !e.ctrlKey && !e.altKey) {

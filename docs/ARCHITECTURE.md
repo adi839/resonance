@@ -1,6 +1,6 @@
 # Resonance — Architecture
 
-Status: **M0 design, updated as milestones land (M4 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
+Status: **M0 design, updated as milestones land (M5 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
 Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 
 ---
@@ -90,11 +90,26 @@ Rules:
 - Wrapped export: the renderer sends the card's rectangle; main does `webContents.capturePage(rect)` and
   writes a PNG chosen in a save dialog (Pictures by default).
 
-**Lyrics**
-1. The renderer asks `lyrics.get(trackId)`.
-2. Main tries the sidecar `.lrc` → embedded tags → `lyrics` cache → LRCLIB (through NetClient), then
-   returns parsed lines.
-3. The renderer drives the highlight from `currentTime` on `requestAnimationFrame`.
+**Lyrics** (M5: `main/services/lyrics.ts`, `lyricsLocal.ts`, `main/net/lrclib.ts`)
+1. A lyrics view (right panel or Now Playing) asks `lyrics.get(trackId)` when it mounts. Nothing is looked
+   up for songs whose lyrics are not on screen, except the next song's, prefetched when the app is idle (D128).
+2. Main resolves the request (concurrent requests for one track share one lookup):
+   a. the sidecar `.lrc` (same base name, `.lrc` or `.LRC`, ≤ 512 KB), re-read every time so edits show up;
+   b. the cached `lyrics` row, if it is newer than the file's tags (`fetched_at ≥ tracks.updated_at`) and
+      its retry time has not passed;
+   c. embedded tags, read from music-metadata's **native** frames (D131): LRC text in USLT / LYRICS / ©lyr…,
+      then SYLT (ms timestamps), then plain text;
+   d. LRCLIB through NetClient, when online lyrics are on: `/api/get` (artist, title, album, duration), then
+      `/api/search` + `pickBest` (duration within ±2 s, simplified title). Responses are cached in
+      `http_cache` (hits ~forever, misses 7 days);
+   e. the best plain text found on the way.
+   The answer is stored in `lyrics` with a retry time (D132); synced rows keep their plain text too. The plain
+   text goes to `lyrics_fts` for search. With "Save found lyrics next to songs" on, LRCLIB synced lyrics are
+   also written as a `.lrc`, never overwriting a file (D134).
+3. The scanner stores local lyrics (sidecar, embedded) while it reads the tags anyway (D129), so search finds
+   them before any view opens.
+4. The renderer reads `engine.positionMs` on `requestAnimationFrame`; React re-renders only when the active
+   line changes, and word sweeps are painted straight into the DOM (a `--p` variable per word).
 
 **Features**
 1. Main queues tracks missing features (priority: play count, then added date) and opens the hidden
@@ -320,6 +335,8 @@ CREATE VIRTUAL TABLE search_fts USING fts5(
 CREATE VIRTUAL TABLE search_tri USING fts5(
   kind UNINDEXED, ref_id UNINDEXED, text, tokenize = 'trigram'
 );
+-- lyrics words (M5, migration 4), rowid = track id; search_fts.lyrics stays empty (D130)
+CREATE VIRTUAL TABLE lyrics_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
 ```
 
 **Search pipeline** (`main/services/search.ts`, target < 30 ms for 20k tracks), **as built in M3**:
@@ -336,14 +353,20 @@ CREATE VIRTUAL TABLE search_tri USING fts5(
    over the title and over title + artist/album (× 0.85). Candidate order breaks ties.
 5. Return ids grouped as top result, tracks (50), albums (20), artists (20), genres (10); the renderer maps
    them to rows. The top result prefers artist > album > genre > track on near-ties.
+6. Lyrics (M5, D130): a query of ≥ 3 characters also runs against `lyrics_fts`: first as a phrase (the last
+   word as a prefix when it has ≥ 2 letters), then, if that finds < 10 songs and the query has several words,
+   with every word anywhere. Songs already in the song results are dropped; up to 10 remain, scored 0.4
+   (phrase) or 0.3 (words) + popularity, each with its best-matching line (`matchingLine`). They come back as
+   `lyrics: { id, score, line }[]` and show in their own "From lyrics" section, never as the top result.
 
 Index maintenance (`main/db/searchIndex.ts`, runs in the scanner worker): both tables store normalised text
 under the shared rowid; tracks are re-synced per scanner chunk, albums/artists/genres rewritten at the end of
 a scan; scans that rewrite ≥ 2,000 existing tracks rebuild instead (≈0.2 s for 20k); segments are merged
 (`optimize`, ≈80 ms) after ≥ 500 row writes. A `search.version` kv row triggers a rebuild when the index
 format changes. Since M4, songs get a small popularity boost from `track_stats` (+0.012 per doubling of counted
-plays, at most +0.04): it settles near-ties but never lifts a prefix match above an exact title. Lyrics enter
-the index (M5) only when cached.
+plays, at most +0.04): it settles near-ties but never lifts a prefix match above an exact title. Lyrics have
+their own `lyrics_fts` table, written by the scanner (local lyrics) and by the lyrics service
+(`setTrackLyrics`) whenever stored lyrics change; index format v2 rebuilt it once.
 
 ---
 
@@ -396,11 +419,10 @@ interface ResonanceApi {
     smartShuffle(ctx: { trackIds: number[]; exclude: number[]; count: number }): Promise<RecItem[]>;
     similar(trackId: number, limit: number): Promise<RecItem[]>;
   };
-  lyrics: {
-    get(trackId: number): Promise<LyricsResult>;                     // parsed lines + source + offset
-    setOffset(trackId: number, ms: number): Promise<void>;
-    saveAsLrc(trackId: number): Promise<void>;                       // only if setting enabled
-    refetch(trackId: number): Promise<LyricsResult>;
+  lyrics: {                                                          // built in M5
+    get(trackId: number): Promise<LyricsResult>;                     // lines, plain text, source, offsets, miss reason
+    refetch(trackId: number): Promise<LyricsResult>;                 // "Search again": skips the caches, asks LRCLIB
+    setOffset(trackId: number, ms: number): Promise<void>;           // −60…+60 s; saving .lrc files is a setting (D134)
   };
   playlists: {
     list(): Promise<PlaylistRow[]>;  get(id: number): Promise<PlaylistDetail>;
@@ -514,7 +536,8 @@ for (`0 < Δpos ≤ Δwall + 250 ms`), so seeks, stalls and sleep never count; `
 adds a tail of ≤ 300 ms. The renderer samples it every second while playing and on every engine event.
 
 ### 5.4 LRC parser (`shared/core/lrc.ts`)
-`parseLrc(text) → { meta, offsetMs, lines: { timeMs, text, words?: { timeMs, text }[] }[] }`. It handles:
+`parseLrc(text) → { meta, offsetMs, synced, lines: { timeMs, text, words?: { timeMs, text }[] }[], plain,
+hasWordTiming }`. It handles:
 - multiple timestamps per line;
 - the `mm:ss`, `mm:ss.xx`, `mm:ss.xxx` and `mm:ss:xx` timestamp forms;
 - `[offset:±n]`;
@@ -524,7 +547,9 @@ adds a tail of ≤ 300 ms. The renderer samples it every second while playing an
 - lines in unsorted order;
 - plain text with no timestamps (→ unsynced).
 
-`findActiveLine(lines, t)` uses binary search.
+`findActiveLine(lines, t)` uses binary search. `lyricTime(position, fileOffset, userOffset)` and
+`lineStartPosition` apply both offsets with the LRC sign (+ = lyrics sooner, D133); `fromSylt` turns SYLT
+frames into lines; `toLrc` writes the `.lrc` files saved next to songs.
 
 ### 5.5 Filename fallback (`shared/core/filenameParser.ts`)
 - Patterns: `Artist - Title`, `01 - Artist - Title`, `01. Title`, `Artist - Album - 01 - Title`, and
@@ -654,6 +679,12 @@ EQ and the limiter are added in M7.
   hover/keyboard tooltip and a table view. **Wrapped** (`components/wrapped/`) is a full-screen story of 9:16
   cards (intro collage, minutes, genre, artist, top 5, song, top 5, listening clock, discoveries, summary) that
   advances every 7 s; each card exports as a PNG.
+- **Lyrics** (M5, `components/lyrics/LyricsView.tsx`, `stores/lyrics.ts`): one view in two sizes, used by
+  the right panel's Lyrics tab and by Now Playing (lyrics beside the cover when the song has some; Ctrl+L
+  toggles them). The active line sits 35 % from the top, big and bright; other lines dim and blur with
+  distance. Wheel, touch, scroll keys, the scrollbar or keyboard focus pause auto-scroll, which resumes 3 s
+  later; clicking a line seeks there. Word-timed LRC sweeps word by word. The footer shows the source, a
+  0.1 s step offset adjuster and "Search again". The panel's view unmounts while Now Playing covers it.
 - **State** (Zustand stores):
   - `player` (engine state, current, time);
   - `queue` (the shared core reducer);
@@ -778,11 +809,17 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
   - listen clock (seeks, sleep, throttled timers), history logging (sessions, clamping, classification,
     paused) and stats (ranges, local-time buckets, artist credit, streaks, forgotten favourites, Wrapped)
     against the real migrations — added in M4; `BENCH=1` also times stats on 100k events.
+  - lyrics (M5): NetClient (pacing, timeouts, Retry-After, cache, offline) and the LRCLIB client
+    (`main/net/*.test.ts`); the lyrics service against real ID3 files built by the test (source order,
+    caching per file version, retries, offline, offsets, `.lrc` saving, dedupe); lyrics search.
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
 - A synthetic library generator (20k fake tracks) drives perf checks for list scrolling, search latency
   and scan diffing.
+- `scripts/smoke.mjs` drives the built app end to end (onboarding, library, playback, Now Playing, history,
+  lyrics, restart). Since M5 it serves a mock LRCLIB on localhost; `RESONANCE_LRCLIB_URL` is honoured only
+  with `RESONANCE_TEST_HOOKS`, so no test reaches lrclib.net. `scripts/scale.mjs` checks 20k tracks.
 - ESLint + Prettier, and `tsc --noEmit` per process project.
 
 ---
@@ -806,6 +843,6 @@ tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 | M2 | player bar, queue + shuffle core (+tests), repeat, right-panel queue, media keys/SMTC, thumbar, tray, state persistence |
 | M3 | dynamic colour, Now Playing full-screen, visualizer, animations, skeletons, search (FTS5 + trigram + fuzzy), shortcuts sheet |
 | M4 ✓ | play classifier (+tests), history/sessions, stats page, Wrapped + export; analytics worker; search popularity boost |
-| M5 | LRC parser (+tests), lyrics service (sidecar/embedded/LRCLIB), lyrics view, offset adjuster |
+| M5 ✓ | LRC parser (+tests), NetClient + LRCLIB client, lyrics service (sidecar/embedded/LRCLIB, cache, retries), scan-time local lyrics, lyrics view (panel + Now Playing), offset adjuster, lyrics search (`lyrics_fts`), Online settings |
 | M6 | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
 | M7 | playlists + smart playlists + M3U, **playlist import from Spotify / YouTube Music (song lists only, matched to local files; §5.8)**, settings page, EQ/crossfade/normalisation UI, mini-player, NSIS packaging, README |

@@ -6,6 +6,7 @@
  * Screenshots and a JSON report land in .test-data/smoke/.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,6 +36,34 @@ function check(name, ok, detail) {
   console.log(`${ok ? '✓' : '✗'} ${name}${detail !== undefined ? ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/* Mock LRCLIB on localhost (the app never reaches the real one in tests): answers for a few fixture songs only */
+const lrclibHits = []
+const mockDurations = {}
+const LRC_HEATWAVE = '[00:01.00]Sunlight on the water\n[00:04.00]Dancing in the heat\n[00:07.00]Summer never ending\n[00:10.00]\n[00:13.00]Barefoot on the street'
+const lrclib = createServer((req, res) => {
+  const u = new URL(req.url, 'http://mock')
+  const name = u.searchParams.get('track_name') ?? ''
+  lrclibHits.push({ path: u.pathname, name, ua: req.headers['user-agent'] })
+  const send = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  const rec = (o) => ({ id: 500, trackName: name, artistName: u.searchParams.get('artist_name'), albumName: 'Summer Selection', duration: mockDurations[name] ?? 30, instrumental: false, plainLyrics: null, syncedLyrics: null, ...o })
+  if (u.pathname === '/api/get') {
+    if (name === 'Heatwave') return send(200, rec({ id: 501, plainLyrics: 'Sunlight on the water\nDancing in the heat', syncedLyrics: LRC_HEATWAVE }))
+    if (name === 'Golden Hour') return send(200, rec({ id: 502, plainLyrics: 'Golden hour, golden light\nHold the evening tight' }))
+    if (name === 'Café Noir') return send(200, rec({ id: 503, instrumental: true }))
+    return send(404, { code: 404, name: 'TrackNotFound', message: 'Failed to find specified track' })
+  }
+  if (u.pathname === '/api/search') {
+    if (name === 'Pine Needles') return send(200, [rec({ id: 504, trackName: 'Pine Needles', artistName: 'Oslo Rain', syncedLyrics: '[00:02.00]Needles in the snow\n[00:06.00]Footsteps soft and slow' })])
+    return send(200, [])
+  }
+  send(404, {})
+})
+await new Promise((r) => lrclib.listen(0, '127.0.0.1', r))
+const lrclibUrl = `http://127.0.0.1:${lrclib.address().port}`
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -51,7 +80,7 @@ async function launch(env) {
     executablePath: electronPath,
     args: [root],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -663,6 +692,153 @@ await go(win, '#/stats')
 const emptyStats = await win.getByText('Your stats start here').isVisible().catch(() => false)
 check('Clear history asks first, then empties history and stats', asked && clearedAll && emptyStats, { asked, clearedAll, emptyStats })
 
+/* ───────── 3d. M5: synced lyrics ───────── */
+for (const t of lib.tracks) mockDurations[t.title] = Math.round(t.durationMs / 1000)
+const heatwaveLrc = join(library, 'Compilations', 'Summer Selection', '02. Kito & Mara - Heatwave.lrc')
+if (existsSync(heatwaveLrc)) unlinkSync(heatwaveLrc) // left over by an interrupted run
+const panelBefore = await win.evaluate(async () => (await window.resonance.settings.get()).ui.rightPanel)
+const lyricsState = () =>
+  win.evaluate(() => {
+    const v = document.querySelector('[data-np] [data-testid="lyrics-view"]') ?? document.querySelector('[data-testid="lyrics-view"]')
+    const box = v?.querySelector('[data-testid="lyrics-synced"]')
+    return {
+      state: v?.getAttribute('data-state') ?? null,
+      line: box ? Number(box.getAttribute('data-active-line')) : null,
+      source: v?.querySelector('[data-testid="lyrics-source"]')?.textContent ?? null,
+      text: v?.textContent?.slice(0, 120) ?? ''
+    }
+  })
+const lyricsUntil = async (want, timeout = 6000) => (await until(async () => { const s = await lyricsState(); return s.state === want ? s : null }, timeout)) ?? (await lyricsState())
+const playOnly = (id) => store((s, [i]) => s.playContext({ type: 'album', id: `lyrics-${i}`, name: 'Lyrics test', trackIds: [i] }, 0), id)
+const hitsFor = (name, path = '/api/get') => lrclibHits.filter((h) => h.name === name && h.path === path).length
+const moss = byTitle('Moss')
+
+const lyricSearch = await win.evaluate(() => window.resonance.search.query('hollow glass'))
+check('search finds a song by the words of the .lrc next to it (indexed by the scan)', lyricSearch.lyrics?.[0]?.id === moss.id && lyricSearch.lyrics[0].line === 'Water in the hollow glass', lyricSearch.lyrics)
+
+await store((s, [ids]) => s.playContext({ type: 'album', id: 'lyrics-glass', name: 'Glass Gardens', trackIds: ids }, 0), glassTracks.map((t) => t.id))
+await until(async () => (await P()).isPlaying, 4000)
+await store((s) => s.pause())
+await store((s) => s.seek(1000))
+await win.getByTestId('lyrics-toggle').click()
+const side = await lyricsUntil('synced')
+check('the lyrics button opens the panel with the .lrc lyrics, synced', side.state === 'synced' && side.source === 'Lyrics from a .lrc file', side)
+check('before the first line, the intro is the active line', side.line === -1, side.line)
+check('no online lookup for a song with a .lrc file', hitsFor('Moss') === 0, lrclibHits.length)
+
+await store((s) => s.seek(9300))
+await sleep(500)
+const words = await win.evaluate(() => [...document.querySelectorAll('[data-line="1"] .lyric-word')].map((w) => Number(w.style.getPropertyValue('--p') || 0)))
+const atWords = await lyricsState()
+check('word-by-word highlight sweeps through the active line', atWords.line === 1 && words.length === 6 && words[0] === 1 && Math.abs(words[1] - 0.5) < 0.01 && words.slice(2).every((p) => p === 0), { line: atWords.line, words })
+
+await win.locator('[data-line="4"]').click()
+await sleep(400)
+const clickedPos = (await P()).positionMs
+check('clicking a line seeks to it', Math.abs(clickedPos - 18000) < 300 && (await lyricsState()).line === 4, Math.round(clickedPos))
+
+await store((s) => s.seek(17850))
+await sleep(450)
+const beforeOffset = (await lyricsState()).line
+await win.getByTestId('lyrics-earlier').click()
+await win.getByTestId('lyrics-earlier').click()
+await sleep(450)
+const offsetLabel = await win.getByTestId('lyrics-offset').textContent()
+const withOffset = (await lyricsState()).line
+await sleep(700)
+const savedOffset = await app.evaluate((_e, id) => globalThis.__resonance.db.prepare('SELECT user_offset_ms AS ms FROM lyrics WHERE track_id = ?').get(id)?.ms, moss.id)
+check('sync offset: +0.2 s shows the next line sooner and is saved for the song', beforeOffset === 3 && withOffset === 4 && offsetLabel === '+0.2 s' && savedOffset === 200, { beforeOffset, withOffset, offsetLabel, savedOffset })
+await win.getByTestId('lyrics-offset').click()
+await sleep(900)
+const resetOffset = await app.evaluate((_e, id) => globalThis.__resonance.db.prepare('SELECT user_offset_ms AS ms FROM lyrics WHERE track_id = ?').get(id)?.ms, moss.id)
+check('clicking the offset resets it', resetOffset === 0 && (await win.getByTestId('lyrics-offset').textContent()) === '±0.0 s', resetOffset)
+
+await store((s) => s.seek(25200))
+await sleep(600)
+await win.mouse.move(5, 400)
+await shot(win, '30-lyrics-panel')
+
+// Now Playing: lyrics beside the cover when the song has some; L toggles them
+await win.keyboard.press('f')
+await win.locator('[data-np]').waitFor({ timeout: 3000 }).catch(() => {})
+const npLyrics = await win.getByTestId('np-lyrics-layout').waitFor({ timeout: 3000 }).then(() => true, () => false)
+await sleep(700)
+const npPanelGone = (await win.locator('aside [data-testid="lyrics-view"]').count()) === 0
+await shot(win, '31-now-playing-lyrics')
+await win.keyboard.press('Control+l')
+const npHidden = await until(async () => (await win.getByTestId('np-lyrics-layout').count()) === 0, 2000)
+await win.keyboard.press('Control+l')
+const npBack = await win.getByTestId('np-lyrics-layout').waitFor({ timeout: 2000 }).then(() => true, () => false)
+check('Now Playing shows lyrics beside the cover; Ctrl+L hides and shows them; the panel underneath pauses', npLyrics && npHidden && npBack && npPanelGone, { npLyrics, npHidden, npBack, npPanelGone })
+await win.setViewportSize({ width: 820, height: 760 })
+await sleep(600)
+await shot(win, '32-now-playing-lyrics-narrow')
+await win.setViewportSize({ width: 1360, height: 860 })
+await win.keyboard.press('Escape')
+await until(async () => (await win.locator('[data-np]').count()) === 0, 2000)
+
+// LRCLIB (mock): synced, then the main-process cache, "Search again", plain, instrumental, search fallback, not found
+const heatwave = byTitle('Heatwave')
+await playOnly(heatwave.id)
+const hw = await lyricsUntil('synced')
+check('LRCLIB: synced lyrics for a song without local ones', hw.state === 'synced' && hw.source === 'Lyrics from LRCLIB' && hitsFor('Heatwave') === 1, { ...hw, hits: hitsFor('Heatwave') })
+const ua = lrclibHits.find((h) => h.name === 'Heatwave')?.ua ?? ''
+check('LRCLIB requests identify the app, nothing about the user', /^Resonance\/\S+ \(personal desktop music player\)$/.test(ua), ua)
+const again = await win.evaluate((id) => window.resonance.lyrics.get(id), heatwave.id)
+check('lyrics are cached: asking again makes no request', again.synced && hitsFor('Heatwave') === 1, hitsFor('Heatwave'))
+await win.getByTestId('lyrics-refetch').click()
+await until(async () => hitsFor('Heatwave') === 2, 3000)
+check('"Search again" asks LRCLIB again', hitsFor('Heatwave') === 2, hitsFor('Heatwave'))
+await playOnly(byTitle('Golden Hour').id)
+const gh = await lyricsUntil('plain')
+check('LRCLIB: plain lyrics are shown unsynced', gh.state === 'plain' && gh.text.includes('Hold the evening tight'), gh)
+await playOnly(byTitle('Café Noir').id)
+const cn = await lyricsUntil('instrumental')
+check('LRCLIB: an instrumental says so', cn.state === 'instrumental', cn)
+await playOnly(byTitle('Pine Needles').id)
+const pn = await lyricsUntil('synced')
+check('LRCLIB: falls back to search within ±2 s when the exact lookup misses', pn.state === 'synced' && hitsFor('Pine Needles', '/api/search') === 1, { ...pn, search: hitsFor('Pine Needles', '/api/search') })
+await playOnly(byTitle('Harbour Fog').id)
+const hf = await lyricsUntil('not_found')
+await sleep(300)
+await shot(win, '33-lyrics-not-found')
+check('a song with no lyrics anywhere says so', hf.state === 'not_found', hf)
+
+// offline: no request at all, a hint instead; turning lyrics back on looks them up without a click
+await win.evaluate(() => window.resonance.settings.set({ online: { enabled: false } }))
+const sketch = byTitle('Sketch Two')
+await playOnly(sketch.id)
+const off = await lyricsUntil('offline')
+await sleep(500)
+check('online switch off: no request, a hint to turn lyrics on', off.state === 'offline' && hitsFor('Sketch Two') === 0, { ...off, hits: hitsFor('Sketch Two') })
+await shot(win, '34-lyrics-offline')
+await win.evaluate(() => window.resonance.settings.set({ online: { enabled: true } }))
+const backOn = await lyricsUntil('not_found')
+check('turning online back on looks the song up by itself', backOn.state === 'not_found' && hitsFor('Sketch Two') === 1, { ...backOn, hits: hitsFor('Sketch Two') })
+
+// opt-in: found lyrics saved as a .lrc next to the song (never overwriting)
+await win.evaluate(() => window.resonance.settings.set({ lyrics: { saveLrcFiles: true } }))
+await playOnly(heatwave.id)
+await lyricsUntil('synced')
+await win.getByTestId('lyrics-refetch').click()
+const savedLrc = await until(() => (existsSync(heatwaveLrc) ? readFileSync(heatwaveLrc, 'utf8') : null), 3000)
+check('with "save next to songs" on, LRCLIB lyrics are written as a .lrc', !!savedLrc && savedLrc.includes('[ti:Heatwave]') && savedLrc.includes('[00:01.00]Sunlight on the water'), savedLrc?.slice(0, 80))
+if (existsSync(heatwaveLrc)) unlinkSync(heatwaveLrc)
+await win.evaluate(() => window.resonance.settings.set({ lyrics: { saveLrcFiles: false } }))
+
+const lrclibSearch = await win.evaluate(() => window.resonance.search.query('sunlight on the water'))
+check('search finds lyrics looked up online once they are stored', lrclibSearch.lyrics?.[0]?.id === heatwave.id, lrclibSearch.lyrics)
+await go(win, `#/search?q=${encodeURIComponent('hollow glass')}`)
+await win.getByTestId('search-lyrics').waitFor({ timeout: 3000 }).catch(() => {})
+await shot(win, '35-search-lyrics')
+await go(win, '#/settings')
+await win.getByText('Online features').scrollIntoViewIfNeeded()
+await win.evaluate(() => document.querySelector('main .scroll-overlay, .scroll-overlay')?.scrollBy(0, 220))
+await sleep(300)
+await shot(win, '36-settings-online')
+await win.evaluate((p) => window.resonance.settings.set({ ui: { rightPanel: p } }), panelBefore)
+await sleep(300)
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
@@ -717,6 +893,7 @@ await Promise.race([closed, sleep(10000)])
   await app2.close()
 }
 
+lrclib.close()
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 console.log(`\n${report.checks.length - failed}/${report.checks.length} checks passed — screenshots in .test-data/smoke`)
 process.exit(failed ? 1 : 0)

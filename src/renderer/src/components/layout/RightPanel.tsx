@@ -1,16 +1,27 @@
+import { X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import { useNavigate } from 'react-router'
+import { t } from '@shared/i18n'
+import type { RightPanel as PanelId } from '@shared/settings'
+import { useLibrary } from '../../stores/library'
+import { usePlayer } from '../../stores/player'
 import { useSettings } from '../../stores/settings'
-import { QueuePanel } from '../queue/QueuePanel'
+import { useUi } from '../../stores/ui'
+import { IconButton } from '../common/controls'
+import { LyricsView } from '../lyrics/LyricsView'
+import { closeRightPanel, QueuePanel } from '../queue/QueuePanel'
 
-/** Toggleable right column (Queue now; Lyrics and Now Playing info arrive in M3/M5). */
+/** Toggleable right column: the queue or the lyrics of what is playing (Now Playing info: later). */
 export function RightPanel() {
   const panel = useSettings((s) => s.settings?.ui.rightPanel ?? null)
+  const shown = panel === 'queue' || panel === 'lyrics' ? panel : null
   return (
     <AnimatePresence initial={false}>
-      {panel === 'queue' && (
+      {shown && (
         <motion.aside
-          key="queue"
-          aria-label="Queue"
+          key="right-panel"
+          aria-label={shown === 'queue' ? t('player.queue') : t('lyrics.title')}
+          data-panel={shown}
           // width snaps (no per-frame relayout of the main lists); the panel itself slides and fades
           initial={{ opacity: 0, x: 24 }}
           animate={{ opacity: 1, x: 0 }}
@@ -18,15 +29,41 @@ export function RightPanel() {
           transition={{ type: 'spring', stiffness: 420, damping: 40 }}
           className="w-[340px] shrink-0 overflow-hidden rounded-xl bg-elevated max-[1100px]:w-[300px]"
         >
-          <QueuePanel />
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={shown} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="h-full">
+              {shown === 'queue' ? <QueuePanel /> : <LyricsPanel />}
+            </motion.div>
+          </AnimatePresence>
         </motion.aside>
       )}
     </AnimatePresence>
   )
 }
 
-export function toggleQueuePanel(): void {
-  const s = useSettings.getState()
-  const open = s.settings?.ui.rightPanel === 'queue'
-  void s.update({ ui: { rightPanel: open ? null : 'queue' } })
+function LyricsPanel() {
+  const navigate = useNavigate()
+  const currentId = usePlayer((s) => s.currentId)
+  const title = useLibrary((s) => (currentId != null ? s.trackById.get(currentId)?.title : undefined))
+  // Now Playing covers the panel and shows the lyrics itself: no second view following along underneath
+  const covered = useUi((s) => s.nowPlaying)
+  return (
+    <div className="lyrics-panel-bg flex h-full flex-col">
+      <div className="flex h-14 shrink-0 items-center gap-2 pl-5 pr-4">
+        <h2 className="text-[15px] font-bold">{t('lyrics.title')}</h2>
+        <div className="flex-1" />
+        <IconButton label={t('lyrics.close')} size="sm" onClick={closeRightPanel}>
+          <X className="h-4 w-4" />
+        </IconButton>
+      </div>
+      {!covered && <LyricsView trackId={currentId} title={title} variant="panel" onOpenSettings={() => navigate('/settings')} className="min-h-0 flex-1" />}
+    </div>
+  )
 }
+
+function togglePanel(id: PanelId): void {
+  const s = useSettings.getState()
+  void s.update({ ui: { rightPanel: s.settings?.ui.rightPanel === id ? null : id } })
+}
+
+export const toggleQueuePanel = (): void => togglePanel('queue')
+export const toggleLyricsPanel = (): void => togglePanel('lyrics')

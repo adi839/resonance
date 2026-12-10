@@ -2,12 +2,14 @@ import { Search, X } from 'lucide-react'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { t } from '@shared/i18n'
+import { normalize } from '@shared/core/normalize'
 import type { AlbumRow, ArtistRow, GenreRow, SearchResults, TrackRow } from '@shared/types'
 import { AlbumCard, albumContext, ArtistCard, artistContext, Shelf } from '../components/cards/Cards'
-import { PlayButton } from '../components/common/controls'
+import { keepFocus, PlayButton } from '../components/common/controls'
 import { Cover } from '../components/Cover'
 import { TrackList } from '../components/tracks/TrackList'
 import { genreColor } from '../lib/genreColor'
+import { cn } from '../lib/util'
 import { useLibrary } from '../stores/library'
 import { usePlayer } from '../stores/player'
 import { EmptyState, SearchSkeleton } from './common'
@@ -66,7 +68,11 @@ export function SearchPage() {
     else if (h?.kind === 'track' && trackById.get(h.id)) top = { kind: 'track', item: trackById.get(h.id)! }
     else if (h?.kind === 'genre' && genreById.get(h.id)) top = { kind: 'genre', item: genreById.get(h.id)! }
     top ??= artists[0] ? { kind: 'artist', item: artists[0] } : albums[0] ? { kind: 'album', item: albums[0] } : tracks[0] ? { kind: 'track', item: tracks[0] } : null
-    return { query: raw.query, tracks, albums, artists, genres: genreHits, top }
+    const lyrics = raw.lyrics.flatMap((h) => {
+      const track = trackById.get(h.id)
+      return track ? [{ track, line: h.line }] : []
+    })
+    return { query: raw.query, tracks, albums, artists, genres: genreHits, top, lyrics }
   }, [raw, trackById, albumById, artistById, genreById])
 
   const setQ = (v: string): void => setParams(v ? { q: v } : {}, { replace: true })
@@ -107,12 +113,13 @@ export function SearchPage() {
         </section>
       ) : !results ? (
         pending ? <SearchSkeleton /> : <div className="px-8 pt-2 text-sm text-muted">{t('search.noMatchesHint')}</div>
-      ) : !results.top ? (
+      ) : !results.top && results.lyrics.length === 0 ? (
         <EmptyState icon={<Search className="h-9 w-9" />} title={t('search.noMatches', { q: results.query })}>
           <p className="text-sm text-muted">{t('search.noMatchesHint')}</p>
         </EmptyState>
       ) : (
         <div className={`flex flex-col gap-8 transition-opacity duration-150 ${pending ? 'opacity-70 delay-150' : 'delay-0'}`} data-testid="search-results">
+          {results.top && (
           <div className="grid gap-6 px-8 @[900px]:grid-cols-[minmax(320px,2fr)_3fr]">
             <section>
               <h2 className="mb-3 text-[22px] font-bold tracking-tight">{t('search.topResult')}</h2>
@@ -131,6 +138,7 @@ export function SearchPage() {
               </section>
             )}
           </div>
+          )}
           <Shelf title={t('search.artists')} items={results.artists} getKey={(a) => a.id} render={(a) => <ArtistCard artist={a} />} />
           <Shelf title={t('search.albums')} items={results.albums} getKey={(a) => a.id} render={(a) => <AlbumCard album={a} />} />
           {results.genres.length > 0 && (
@@ -143,6 +151,7 @@ export function SearchPage() {
               </div>
             </section>
           )}
+          {results.lyrics.length > 0 && <LyricsHits hits={results.lyrics} query={results.query} />}
           {results.tracks.length > 4 && (
             <section>
               <h2 className="px-8 pb-1 text-[22px] font-bold tracking-tight">{t('library.allSongs')}</h2>
@@ -160,6 +169,42 @@ type Top =
   | { kind: 'album'; item: AlbumRow }
   | { kind: 'track'; item: TrackRow }
   | { kind: 'genre'; item: GenreRow }
+
+/** Songs found through their stored lyrics, each with the line that matched (M5). */
+function LyricsHits({ hits, query }: { hits: { track: TrackRow; line: string }[]; query: string }) {
+  const currentId = usePlayer((s) => s.currentId)
+  const words = normalize(query).split(' ').filter(Boolean)
+  const play = (i: number): void =>
+    usePlayer.getState().playContext({ type: 'search', id: `q:${query}:lyrics`, name: query, trackIds: hits.map((h) => h.track.id) }, i)
+  return (
+    <section className="px-8" data-testid="search-lyrics">
+      <h2 className="mb-2 text-[22px] font-bold tracking-tight">{t('search.fromLyrics')}</h2>
+      <ul className="-mx-3 grid gap-x-4 @[900px]:grid-cols-2">
+        {hits.map(({ track, line }, i) => (
+          <li key={track.id}>
+            <button
+              type="button"
+              onClick={() => play(i)}
+              onMouseDown={keepFocus}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
+            >
+              <Cover hash={track.coverHash} size={64} seed={track.album ?? track.title} kind="track" rounded="sm" className="h-12 w-12" />
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className={cn('truncate text-[15px] font-medium', currentId === track.id && 'text-accent')}>{track.title}</span>
+                  <span className="truncate text-[13px] text-muted">{track.artist}</span>
+                </span>
+                <span className="mt-0.5 block truncate text-sm text-muted">
+                  “{line.split(/(\s+)/).map((w, k) => (w.trim() && words.some((q) => normalize(w).startsWith(q)) ? <mark key={k} className="bg-transparent font-semibold text-fg">{w}</mark> : w))}”
+                </span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
 
 function GenreTile({ genre: g }: { genre: GenreRow }) {
   return (

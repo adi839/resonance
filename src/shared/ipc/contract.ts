@@ -5,6 +5,7 @@ import type {
   Folder,
   GenreRow,
   LibraryDelta,
+  LyricsResult,
   PersistedPlayerState,
   PlayerCommand,
   PlayerSave,
@@ -48,6 +49,9 @@ export interface InvokeContract {
   'stats:periods': [[], WrappedPeriod[]]
   'stats:wrapped': [[period: { year: number; month: number | null }], WrappedData]
   'stats:exportImage': [[rect: ExportRect, suggestedName: string], string | null]
+  'lyrics:get': [[trackId: number], LyricsResult]
+  'lyrics:refetch': [[trackId: number], LyricsResult]
+  'lyrics:setOffset': [[trackId: number, ms: number], void]
   'app:version': [[], string]
   'app:showInFolder': [[trackId: number], void]
 }
@@ -115,6 +119,14 @@ export interface ResonanceApi {
     wrapped(period: { year: number; month: number | null }): Promise<WrappedData>
     /** capture part of the window as a PNG and offer to save it; resolves to the saved path or null */
     exportImage(rect: ExportRect, suggestedName: string): Promise<string | null>
+  }
+  lyrics: {
+    /** local sources first, then LRCLIB when online lyrics are on; cached per track */
+    get(trackId: number): Promise<LyricsResult>
+    /** "search again": skips every cache */
+    refetch(trackId: number): Promise<LyricsResult>
+    /** per-track sync adjustment in ms ("+" = lyrics sooner) */
+    setOffset(trackId: number, ms: number): Promise<void>
   }
   app: {
     version(): Promise<string>

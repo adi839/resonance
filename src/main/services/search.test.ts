@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { normalize } from '@shared/core/normalize'
 import type { DB } from '../db/connection'
 import { MIGRATIONS } from '../db/migrations'
-import { SearchIndexWriter } from '../db/searchIndex'
-import { SearchService } from './search'
+import { SearchIndexWriter, setTrackLyrics } from '../db/searchIndex'
+import { matchingLine, SearchService } from './search'
 
 let db: DB
 let nextTrack = 1
@@ -141,6 +141,62 @@ describe('search', () => {
     expect(w.ensureCurrent()).toBe(false)
     db.prepare("DELETE FROM kv WHERE key = 'search.version'").run()
     expect(w.ensureCurrent()).toBe(true)
+  })
+
+  it('finds songs by their stored lyrics, listed apart with the matching line', () => {
+    const moss = track('Moss', 'Aurelia Vance', null)
+    const glass = track('Hollow Glass', 'Lumen', null)
+    const setLyrics = (id: number, plain: string): void => {
+      db.prepare("INSERT INTO lyrics (track_id, source, plain, fetched_at) VALUES (?, 'lrc_file', ?, 0)").run(id, plain)
+    }
+    setLyrics(moss, 'Soft green over the stone\nWater in the hollow glass\nHolding all the hours that pass')
+    setLyrics(glass, 'Nothing about it here')
+    new SearchIndexWriter(db).rebuildAll()
+    const r = search('hollow glass')
+    expect(r.tracks.map((h) => h.id)).toEqual([glass]) // the title match stays a song result
+    expect(r.lyrics.map((h) => ({ id: h.id, line: h.line }))).toEqual([{ id: moss, line: 'Water in the hollow glass' }])
+    expect(r.top?.id).toBe(glass)
+    // last word as a prefix, words anywhere, diacritics ignored
+    expect(search('hollow gla').lyrics[0]?.id).toBe(moss)
+    expect(search('stone hours').lyrics[0]).toMatchObject({ id: moss })
+    expect(search('HÔLLOW').lyrics[0]?.line).toBe('Water in the hollow glass')
+    // too short to search lyrics
+    expect(search('ho').lyrics).toEqual([])
+  })
+
+  it('keeps lyric matches out of song results, so common lyric words cannot crowd them out', () => {
+    const ids: number[] = []
+    for (let i = 0; i < 5; i++) ids.push(track(`Song ${i}`, 'Lumen', null))
+    for (const id of ids) db.prepare("INSERT INTO lyrics (track_id, source, plain, fetched_at) VALUES (?, 'uslt', 'driving all night long', 0)").run(id)
+    new SearchIndexWriter(db).rebuildAll()
+    const r = search('driv')
+    expect(r.tracks.map((h) => titleOf(h.id))).toEqual(['Driveway', 'Night Drive (feat. Lumen)'])
+    expect(r.lyrics.map((h) => h.id).sort((a, b) => a - b)).toEqual(ids)
+  })
+
+  it('indexes lyrics stored later (by the lyrics view), and forgets them with the track', () => {
+    const id = track('Moss', 'Aurelia Vance', null)
+    new SearchIndexWriter(db).rebuildAll()
+    expect(search('hollow glass').lyrics).toEqual([])
+    db.prepare("INSERT INTO lyrics (track_id, source, plain, fetched_at) VALUES (?, 'lrclib', 'Water in the hollow glass', 0)").run(id)
+    setTrackLyrics(db, id, 'Water in the hollow glass')
+    expect(search('hollow glass').lyrics.map((h) => h.id)).toEqual([id])
+    setTrackLyrics(db, id, 'Something else entirely')
+    expect(search('hollow glass').lyrics).toEqual([])
+    // a missing track is not indexed, and drops out when its folder goes
+    setTrackLyrics(db, id, 'Water in the hollow glass')
+    db.prepare('UPDATE tracks SET missing = 1 WHERE id = ?').run(id)
+    new SearchIndexWriter(db).dropMissing()
+    expect(search('hollow glass').lyrics).toEqual([])
+    setTrackLyrics(db, id, 'Water in the hollow glass')
+    expect(search('hollow glass').lyrics).toEqual([])
+  })
+
+  it('picks the matching lyrics line', () => {
+    expect(matchingLine('First line\nThe hollow glass\nLast', 'hollow glass')).toBe('The hollow glass')
+    expect(matchingLine('First line\nGlass and stone\nHollow', 'hollow glass')).toBe('Glass and stone')
+    expect(matchingLine('Only\nlines', 'zzz')).toBe('Only')
+    expect(matchingLine('', 'x')).toBe('')
   })
 
   it('lets often-played songs win near-ties, but not over a clearly better match', () => {

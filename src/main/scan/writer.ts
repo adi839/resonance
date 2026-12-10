@@ -66,6 +66,19 @@ export class LibraryWriter {
          WHERE id = @id`
       ),
       setFolder: db.prepare('UPDATE tracks SET folder_id = ? WHERE id = ?'),
+      // local lyrics found while reading tags (D129); the user's sync offset survives
+      upsertLyrics: db.prepare(
+        `INSERT INTO lyrics (track_id, source, synced, plain, has_word_timing, instrumental, lrclib_id, user_offset_ms, fetched_at, retry_after)
+         VALUES (@id, @source, @synced, @plain, @hasWordTiming, 0, NULL, 0, @now, @retryAfter)
+         ON CONFLICT(track_id) DO UPDATE SET source = excluded.source, synced = excluded.synced, plain = excluded.plain,
+           has_word_timing = excluded.has_word_timing, instrumental = 0, lrclib_id = NULL, fetched_at = excluded.fetched_at,
+           retry_after = excluded.retry_after`
+      ),
+      // the file no longer has the lyrics it had: forget them (the lyrics view looks again when shown)
+      clearLocalLyrics: db.prepare(
+        `UPDATE lyrics SET source = 'none', synced = NULL, plain = NULL, has_word_timing = 0, fetched_at = 0, retry_after = 0
+          WHERE track_id = ? AND source IN ('lrc_file', 'sylt', 'embedded_lrc', 'uslt')`
+      ),
       clearArtists: db.prepare('DELETE FROM track_artists WHERE track_id = ?'),
       addArtist: db.prepare('INSERT OR IGNORE INTO track_artists (track_id, artist_id, role, position) VALUES (?, ?, ?, ?)'),
       clearGenres: db.prepare('DELETE FROM track_genres WHERE track_id = ?'),
@@ -216,6 +229,11 @@ export class LibraryWriter {
     }
     this.setArtists(id, p.credits, p.artistSort)
     this.setGenres(id, p.genres)
+    if (p.lyrics) {
+      const l = p.lyrics
+      // plain-only lyrics may still have a synced version online: retry_after 0 lets the lyrics view look
+      this.s.upsertLyrics.run({ id, source: l.source, synced: l.synced, plain: l.plain, hasWordTiming: l.hasWordTiming ? 1 : 0, now, retryAfter: l.synced ? null : 0 })
+    } else this.s.clearLocalLyrics.run(id)
     return { id, kind, prevAlbumId, albumId }
   }
 

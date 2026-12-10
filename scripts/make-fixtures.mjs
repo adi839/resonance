@@ -3,14 +3,15 @@
  * Generates a small, synthetic test library in fixtures/library using ffmpeg (must be on PATH).
  * Covers every case the scanner has to handle: each container/codec, embedded vs folder art,
  * multi-disc, compilations without an album artist, "feat." credits, band names with "&",
- * diacritics, ReplayGain tags, WAV RIFF INFO, untagged files (filename fallback) and ALAC (unplayable).
+ * diacritics, ReplayGain tags, WAV RIFF INFO, untagged files (filename fallback), ALAC (unplayable)
+ * and a sidecar .lrc with word timing (lyrics).
  *
  *   node scripts/make-fixtures.mjs            # build fixtures/library (skips files that exist)
  *   node scripts/make-fixtures.mjs --clean    # rebuild from scratch
  *   node scripts/make-fixtures.mjs --bulk 2000  # also make N tagged MP3 copies in fixtures/bulk (perf testing)
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -210,7 +211,31 @@ async function main() {
   await pool(jobs, 6, (job) => job())
   console.log(`fixtures/library ready (${jobs.length} jobs, ${((Date.now() - started) / 1000).toFixed(1)} s)`)
 
+  // 10. Sidecar lyrics (not an audio file: library counts stay the same). Original words, written for the tests.
+  writeIfChanged('Aurelia Vance/Glass Gardens/CD1/1-Moss.lrc', MOSS_LRC)
+
   if (bulk > 0) await makeBulk(bulk)
+}
+
+const MOSS_LRC = `[ar:Aurelia Vance]
+[ti:Moss]
+[al:Glass Gardens]
+[by:Resonance test fixtures]
+[00:05.00]<00:05.00>Soft <00:05.60>green <00:06.20>over <00:06.90>the <00:07.20>stone<00:08.00>
+[00:08.40]<00:08.40>Slow <00:09.00>light <00:09.60>finding <00:10.40>its <00:10.80>way <00:11.40>home<00:12.00>
+[00:12.20]Every quiet morning grows
+[00:15.00]
+[00:18.00]Water in the hollow glass
+[00:20.80]Holding all the hours that pass
+[00:23.60]<00:23.60>Moss <00:24.40>on <00:24.80>the <00:25.20>window, <00:26.40>moss <00:27.20>on <00:27.60>me<00:28.40>
+[00:28.60]Moss on me
+`
+
+function writeIfChanged(rel, text) {
+  const dest = join(outDir, rel)
+  if (existsSync(dest) && readFileSync(dest, 'utf8') === text) return
+  mkdirSync(dirname(dest), { recursive: true })
+  writeFileSync(dest, text)
 }
 
 async function copyArt(src, rel) {

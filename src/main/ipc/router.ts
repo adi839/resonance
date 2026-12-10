@@ -11,6 +11,7 @@ import type { PlayerStateService } from '../services/playerState'
 import { exportRectSchema, playEventSchema, playerSaveSchema, playerSnapshotSchema, statsRangeSchema, wrappedPeriodSchema } from './schemas'
 import type { AnalyticsClient } from '../services/analytics'
 import type { HistoryService } from '../services/history'
+import type { LyricsService } from '../services/lyrics'
 import type { FolderService } from '../services/folders'
 import type { SearchService } from '../services/search'
 import type { ScannerController } from '../services/scannerController'
@@ -52,6 +53,7 @@ export interface IpcDeps {
   desktop: DesktopIntegration
   history: HistoryService
   analytics: AnalyticsClient
+  lyrics: LyricsService
 }
 
 const none = z.tuple([])
@@ -87,7 +89,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
   return target
 }
 
-export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics }: IpcDeps): void {
+export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics }: IpcDeps): void {
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -148,6 +150,9 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
   handle('stats:periods', none, () => analytics.call('periods'))
   handle('stats:wrapped', z.tuple([wrappedPeriodSchema]), (p) => analytics.call('wrapped', p))
   handle('stats:exportImage', z.tuple([exportRectSchema, z.string().max(200)]), (rect, name) => exportImage(rect, name))
+  handle('lyrics:get', z.tuple([int.positive()]), (id) => lyrics.get(id))
+  handle('lyrics:refetch', z.tuple([int.positive()]), (id) => lyrics.refetch(id))
+  handle('lyrics:setOffset', z.tuple([int.positive(), int.min(-60_000).max(60_000)]), (id, ms) => lyrics.setOffset(id, ms))
 
   handle('app:version', none, () => app.getVersion())
   handle('app:showInFolder', z.tuple([int.min(0)]), (trackId) => {

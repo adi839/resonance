@@ -26,6 +26,7 @@ export const SHORTCUT_GROUPS: { title: MessageKey; items: { keys: string[][]; la
     title: 'shortcuts.view',
     items: [
       { keys: [['F']], label: 'shortcuts.nowPlaying' },
+      { keys: [['Ctrl', 'L']], label: 'shortcuts.lyrics' },
       { keys: [['?']], label: 'shortcuts.help' },
       { keys: [['Esc']], label: 'shortcuts.close' }
     ]

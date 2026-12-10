@@ -3,13 +3,16 @@ import type { SearchKind } from '@shared/types'
 import type { DB } from './connection'
 
 /**
- * Keeps the two search tables (ARCHITECTURE §3) in step with the library:
+ * Keeps the search tables (ARCHITECTURE §3) in step with the library:
  *   search_fts — words and prefixes (unicode61, diacritics removed), bm25-ranked;
- *   search_tri — trigrams, for substrings and typos.
- * Both hold normalised text and share one rowid per item: kind × 1e9 + id. Written by the scanner worker
- * (incrementally after each scan); read by SearchService in main.
+ *   search_tri — trigrams, for substrings and typos;
+ *   lyrics_fts — stored lyrics (M5), rowid = track id; kept apart so lyrics never slow a name search.
+ * search_fts and search_tri hold normalised text and share one rowid per item: kind × 1e9 + id. Written by the
+ * scanner worker (incrementally after each scan) and, for lyrics found later, by the lyrics service in main;
+ * read by SearchService in main.
  */
-export const SEARCH_INDEX_VERSION = 1
+/** 2 (M5): stored lyrics are indexed in lyrics_fts */
+export const SEARCH_INDEX_VERSION = 2
 
 const KIND_NUM: Record<SearchKind, number> = { track: 1, album: 2, artist: 3, genre: 4 }
 const NUM_KIND: SearchKind[] = ['track', 'track', 'album', 'artist', 'genre']
@@ -33,6 +36,38 @@ const join = (...parts: (string | null | undefined)[]): string => {
   return out.join(' ')
 }
 
+interface TrackIndexRow {
+  id: number
+  title: string
+  artist: string
+  album: string | null
+  albumArtist: string | null
+  lyrics: string | null
+}
+
+type LyricsStmts = { del: { run(id: number): unknown }; ins: { run(text: string, id: number): unknown } }
+const lyricsStmts = new WeakMap<DB, LyricsStmts>()
+
+/**
+ * A track's lyrics changed (LyricsService, main): re-index them. Only lyrics stored locally are searchable;
+ * trigrams skip them (typo matching over whole lyrics would swamp the results).
+ */
+export function setTrackLyrics(db: DB, trackId: number, text: string | null): void {
+  let s = lyricsStmts.get(db)
+  if (!s) {
+    s = {
+      del: db.prepare<[number]>('DELETE FROM lyrics_fts WHERE rowid = ?'),
+      ins: db.prepare<[string, number]>('INSERT INTO lyrics_fts (rowid, text) SELECT id, ? FROM tracks WHERE id = ? AND missing = 0')
+    }
+    lyricsStmts.set(db, s)
+  }
+  const norm = normalize(text)
+  db.transaction(() => {
+    s.del.run(trackId)
+    if (norm) s.ins.run(norm, trackId)
+  })()
+}
+
 /**
  * Rows written since the last segment merge after which `optimizeIfNeeded` merges. Chunked scanner writes
  * leave many small FTS5 segments that every query has to merge: at 20k tracks a query took 3–4× longer
@@ -45,15 +80,19 @@ export class SearchIndexWriter {
   private writes = 0
 
   constructor(private db: DB) {
-    const trackSql = `SELECT t.id, t.title, t.artist_display AS artist, al.title AS album, aa.name AS albumArtist
+    const trackSql = `SELECT t.id, t.title, t.artist_display AS artist, al.title AS album, aa.name AS albumArtist, ly.plain AS lyrics
         FROM tracks t
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN artists aa ON aa.id = al.album_artist_id
+        LEFT JOIN lyrics ly ON ly.track_id = t.id
        WHERE t.missing = 0`
     this.s = {
       insFts: db.prepare('INSERT INTO search_fts (rowid, kind, ref_id, primary_text, secondary_text, lyrics) VALUES (?, ?, ?, ?, ?, ?)'),
       insTri: db.prepare('INSERT INTO search_tri (rowid, kind, ref_id, text) VALUES (?, ?, ?, ?)'),
       delFts: db.prepare('DELETE FROM search_fts WHERE rowid = ?'),
+      insLyrics: db.prepare('INSERT INTO lyrics_fts (rowid, text) VALUES (?, ?)'),
+      delLyrics: db.prepare('DELETE FROM lyrics_fts WHERE rowid = ?'),
+      dropMissingLyrics: db.prepare('DELETE FROM lyrics_fts WHERE rowid IN (SELECT id FROM tracks WHERE missing = 1)'),
       delTri: db.prepare('DELETE FROM search_tri WHERE rowid = ?'),
       delGroupsFts: db.prepare('DELETE FROM search_fts WHERE rowid >= ?'),
       delGroupsTri: db.prepare('DELETE FROM search_tri WHERE rowid >= ?'),
@@ -81,8 +120,10 @@ export class SearchIndexWriter {
     this.s.insTri.run(rowid, kind, id, secondary ? `${primary} ${secondary}` : primary)
   }
 
-  private putTrack(t: { id: number; title: string; artist: string; album: string | null; albumArtist: string | null }): void {
+  private putTrack(t: TrackIndexRow): void {
     this.put('track', t.id, normalize(t.title), join(t.artist, t.album, t.albumArtist))
+    const lyrics = normalize(t.lyrics)
+    if (lyrics) this.s.insLyrics.run(t.id, lyrics)
   }
 
   /** Rebuild everything when the index format changed (or was never built). Returns true if it rebuilt. */
@@ -95,9 +136,9 @@ export class SearchIndexWriter {
 
   rebuildAll(): void {
     this.db.transaction(() => {
-      this.db.exec('DELETE FROM search_fts; DELETE FROM search_tri;')
+      this.db.exec('DELETE FROM search_fts; DELETE FROM search_tri; DELETE FROM lyrics_fts;')
       // .all(), not .iterate(): better-sqlite3 refuses writes while a read cursor is open on the connection
-      for (const t of this.s.allTracks.all() as { id: number; title: string; artist: string; album: string | null; albumArtist: string | null }[]) {
+      for (const t of this.s.allTracks.all() as TrackIndexRow[]) {
         this.putTrack(t)
       }
       this.writeGroups()
@@ -114,7 +155,9 @@ export class SearchIndexWriter {
   }
 
   private optimize(): void {
-    this.db.exec("INSERT INTO search_fts(search_fts) VALUES('optimize'); INSERT INTO search_tri(search_tri) VALUES('optimize');")
+    this.db.exec(
+      "INSERT INTO search_fts(search_fts) VALUES('optimize'); INSERT INTO search_tri(search_tri) VALUES('optimize'); INSERT INTO lyrics_fts(lyrics_fts) VALUES('optimize');"
+    )
     this.writes = 0
   }
 
@@ -127,7 +170,8 @@ export class SearchIndexWriter {
       const rowid = rowidOf('track', id)
       this.s.delFts.run(rowid)
       this.s.delTri.run(rowid)
-      const t = this.s.track.get(id) as { id: number; title: string; artist: string; album: string | null; albumArtist: string | null } | undefined
+      this.s.delLyrics.run(id)
+      const t = this.s.track.get(id) as TrackIndexRow | undefined
       if (t) this.putTrack(t)
     }
   }
@@ -136,6 +180,7 @@ export class SearchIndexWriter {
   dropMissing(): void {
     this.s.dropMissingFts.run()
     this.s.dropMissingTri.run()
+    this.s.dropMissingLyrics.run()
   }
 
   /** Albums, artists and genres are few: rewrite them all (names and membership may have changed). */

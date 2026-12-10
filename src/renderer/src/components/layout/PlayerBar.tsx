@@ -11,7 +11,7 @@ import { useSettings } from '../../stores/settings'
 import { useUi } from '../../stores/ui'
 import { Cover } from '../Cover'
 import { IconButton, keepFocus, Slider } from '../common/controls'
-import { toggleQueuePanel } from './RightPanel'
+import { toggleLyricsPanel, toggleQueuePanel } from './RightPanel'
 
 function NowPlaying() {
   const currentId = usePlayer((s) => s.currentId)
@@ -147,6 +147,7 @@ function VolumeControl() {
 
 export function PlayerBar() {
   const queueOpen = useSettings((s) => s.settings?.ui.rightPanel === 'queue')
+  const lyricsOpen = useSettings((s) => s.settings?.ui.rightPanel === 'lyrics')
   return (
     <footer className="np-bar grid h-[84px] shrink-0 grid-cols-[minmax(180px,1fr)_minmax(320px,2fr)_minmax(180px,1fr)] items-center gap-4 px-4" aria-label={t('player.nowPlaying')}>
       <NowPlaying />
@@ -154,8 +155,9 @@ export function PlayerBar() {
         <Transport />
       </div>
       <div className="flex items-center justify-end gap-1">
-        <IconButton label={t('player.lyrics')} size="sm" disabled>
+        <IconButton label={lyricsOpen ? t('player.hideLyrics') : t('player.showLyrics')} size="sm" active={lyricsOpen} aria-pressed={lyricsOpen} onClick={toggleLyricsPanel} className="relative" data-testid="lyrics-toggle">
           <Mic2 className="h-[18px] w-[18px]" />
+          {lyricsOpen && <ActiveDot />}
         </IconButton>
         <IconButton label={queueOpen ? t('player.hideQueue') : t('player.showQueue')} size="sm" active={queueOpen} aria-pressed={queueOpen} onClick={toggleQueuePanel} className="relative">
           <ListMusic className="h-[18px] w-[18px]" />

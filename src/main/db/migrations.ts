@@ -201,5 +201,15 @@ CREATE INDEX tracks_move ON tracks(size, duration_ms) WHERE missing = 1;
 ALTER TABLE play_events ADD COLUMN tz_offset_min INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX play_events_counted ON play_events(counted, track_id, started_at);
 `
+  },
+  {
+    version: 4,
+    name: 'lyrics search index',
+    // FTS5 keeps one doclist per word across all columns, so lyrics in search_fts made every title/artist
+    // query decode lyric positions too (2–10× slower for common words at 20k songs). Lyrics get their own
+    // table (rowid = track id); search_fts.lyrics stays empty. Filled by the search index rebuild (version 2).
+    sql: `
+CREATE VIRTUAL TABLE lyrics_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
+`
   }
 ]

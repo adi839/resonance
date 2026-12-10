@@ -1,18 +1,20 @@
-import { ChevronDown, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ChevronDown, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { upcoming } from '@shared/core/queue'
 import { t } from '@shared/i18n'
-import type { TrackRow } from '@shared/types'
+import type { AlbumRow, TrackRow } from '@shared/types'
 import { usePosition } from '../../audio/usePosition'
 import { formatDuration } from '../../lib/format'
-import { coverUrl } from '../../lib/util'
+import { cn, coverUrl } from '../../lib/util'
 import { useLibrary } from '../../stores/library'
+import { toggleNowPlayingLyrics, useNowPlayingLyricsShown } from '../../stores/lyrics'
 import { usePlayer } from '../../stores/player'
 import { useUi } from '../../stores/ui'
 import { Cover } from '../Cover'
 import { IconButton, keepFocus, Slider } from '../common/controls'
+import { LyricsView } from '../lyrics/LyricsView'
 import { useVisualizerAllowed, Visualizer } from './Visualizer'
 
 const EASE = [0.22, 1, 0.36, 1] as const
@@ -45,7 +47,7 @@ function Backdrop({ hash }: { hash: string | null | undefined }) {
   )
 }
 
-function Controls() {
+function Controls({ compact = false, className }: { compact?: boolean; className?: string }) {
   const isPlaying = usePlayer((s) => s.isPlaying)
   const hasTrack = usePlayer((s) => s.currentId != null)
   const durationMs = usePlayer((s) => s.durationMs)
@@ -62,7 +64,7 @@ function Controls() {
   const VolIcon = v === 0 ? VolumeX : v < 0.5 ? Volume1 : Volume2
 
   return (
-    <div className="mt-8 w-full">
+    <div className={cn('mt-8 w-full', className)}>
       <div className="flex w-full items-center gap-3 text-xs text-fg/75 tabular">
         <span className="w-11 text-right">{formatDuration(shown)}</span>
         <Slider
@@ -80,7 +82,7 @@ function Controls() {
         />
         <span className="w-11">{formatDuration(durationMs)}</span>
       </div>
-      <div className="mt-4 flex items-center justify-center gap-5">
+      <div className={cn('mt-4 flex items-center justify-center', compact ? 'gap-3' : 'gap-5')}>
         <IconButton label={shuffle ? t('player.shuffleOn') : t('player.shuffleOff')} active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle} className="text-fg/75">
           <Shuffle className="h-5 w-5" />
         </IconButton>
@@ -122,6 +124,31 @@ function Controls() {
   )
 }
 
+function TrackTitle({ track, album, go, small = false }: { track: TrackRow; album: AlbumRow | undefined; go: (to: string) => void; small?: boolean }) {
+  return (
+    <motion.div key={track.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: EASE }} className="w-full min-w-0">
+      <h2 className={cn('line-clamp-2 font-black leading-[1.04] tracking-[-0.035em]', small ? 'text-[clamp(20px,2.3vw,34px)]' : 'text-[clamp(28px,4.2vw,56px)]')}>{track.title}</h2>
+      <div className={cn('truncate text-fg/85', small ? 'mt-1.5 text-base' : 'mt-3 text-lg')}>
+        {track.artistIds[0] != null ? (
+          <button type="button" className="hover:underline" onClick={() => go(`/artist/${track.artistIds[0]}`)}>
+            {track.artist}
+          </button>
+        ) : (
+          track.artist || t('library.unknownArtist')
+        )}
+      </div>
+      {track.album && (
+        <div className={cn('truncate text-fg/70', small ? 'mt-0.5 text-[13px]' : 'mt-1 text-sm')}>
+          <button type="button" className="hover:underline" onClick={() => track.albumId != null && go(`/album/${track.albumId}`)}>
+            {track.album}
+          </button>
+          {album?.year ? ` • ${album.year}` : ''}
+        </div>
+      )}
+    </motion.div>
+  )
+}
+
 function UpNext({ track }: { track: TrackRow }) {
   return (
     <motion.div
@@ -159,6 +186,7 @@ export function NowPlayingView() {
   }, [queue])
   const next = useLibrary((s) => (nextId != null ? s.trackById.get(nextId) : undefined))
   const rootRef = useRef<HTMLDivElement>(null)
+  const showLyrics = useNowPlayingLyricsShown(track?.id ?? null)
 
   // focus moves into the view (the view itself, not a button, so Space still plays/pauses) and back on close
   useEffect(() => {
@@ -200,8 +228,41 @@ export function NowPlayingView() {
             </>
           )}
         </div>
+        <IconButton
+          label={showLyrics ? t('lyrics.hide') : t('lyrics.show')}
+          active={showLyrics}
+          aria-pressed={showLyrics}
+          disabled={!track}
+          onClick={toggleNowPlayingLyrics}
+          data-testid="np-lyrics-toggle"
+          className={showLyrics ? undefined : 'text-fg/80'}
+        >
+          <Mic2 className="h-5 w-5" />
+        </IconButton>
       </header>
 
+      {track && showLyrics ? (
+        // lyrics beside a smaller cover; on narrow windows the lyrics take the cover's place
+        <div data-testid="np-lyrics-layout" className="relative z-10 flex min-h-0 flex-1 gap-[4.5vw] px-[5vw] pb-[3vh] max-[899px]:flex-col max-[899px]:gap-3 max-[899px]:px-6">
+          <div className="flex shrink-0 flex-col justify-center max-[899px]:flex-row max-[899px]:items-center max-[899px]:justify-start max-[899px]:gap-4 min-[900px]:w-[min(42vh,34vw,440px)]">
+            <Cover
+              hash={track.coverHash}
+              size={640}
+              seed={track.album ?? track.title}
+              rounded="lg"
+              kind="track"
+              alt={track.album ?? track.title}
+              className="aspect-square w-full shadow-[0_24px_70px_-22px_rgb(0_0_0/0.7)] max-[899px]:w-16 max-[899px]:rounded-md"
+            />
+            <div className="min-w-0 min-[900px]:mt-7">
+              <TrackTitle track={track} album={album} go={go} small />
+            </div>
+            <Controls compact className="max-[899px]:hidden" />
+          </div>
+          <LyricsView trackId={track.id} title={track.title} variant="immersive" onOpenSettings={() => go('/settings')} className="min-h-0 min-w-0 max-w-[780px] flex-1" />
+          <Controls compact className="mt-0 min-[900px]:hidden" />
+        </div>
+      ) : (
       <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-8 overflow-y-auto px-[6vw] pb-[8vh] min-[900px]:flex-row min-[900px]:gap-[6vw]">
         {track ? (
           <>
@@ -226,26 +287,7 @@ export function NowPlayingView() {
               </motion.div>
             </AnimatePresence>
             <div className="flex w-full min-w-0 max-w-[560px] flex-col items-center text-center min-[900px]:items-start min-[900px]:text-left">
-              <motion.div key={track.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: EASE }} className="w-full min-w-0">
-                <h2 className="line-clamp-2 text-[clamp(28px,4.2vw,56px)] font-black leading-[1.04] tracking-[-0.035em]">{track.title}</h2>
-                <div className="mt-3 truncate text-lg text-fg/85">
-                  {track.artistIds[0] != null ? (
-                    <button type="button" className="hover:underline" onClick={() => go(`/artist/${track.artistIds[0]}`)}>
-                      {track.artist}
-                    </button>
-                  ) : (
-                    track.artist || t('library.unknownArtist')
-                  )}
-                </div>
-                {track.album && (
-                  <div className="mt-1 truncate text-sm text-fg/70">
-                    <button type="button" className="hover:underline" onClick={() => track.albumId != null && go(`/album/${track.albumId}`)}>
-                      {track.album}
-                    </button>
-                    {album?.year ? ` • ${album.year}` : ''}
-                  </div>
-                )}
-              </motion.div>
+              <TrackTitle track={track} album={album} go={go} />
               <Controls />
               {next && next.id !== track.id && <UpNext track={next} />}
             </div>
@@ -257,7 +299,8 @@ export function NowPlayingView() {
           </div>
         )}
       </div>
-      <Visualizer className="pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-[20vh] w-full opacity-80" />
+      )}
+      <Visualizer className={cn('pointer-events-none absolute inset-x-0 bottom-0 z-[5] h-[20vh] w-full transition-opacity duration-500', showLyrics ? 'opacity-35' : 'opacity-80')} />
     </motion.div>
   )
 }

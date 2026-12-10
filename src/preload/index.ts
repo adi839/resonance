@@ -62,6 +62,11 @@ const api: ResonanceApi = {
     wrapped: (period) => invoke('stats:wrapped', period),
     exportImage: (rect, name) => invoke('stats:exportImage', rect, name)
   },
+  lyrics: {
+    get: (trackId) => invoke('lyrics:get', trackId),
+    refetch: (trackId) => invoke('lyrics:refetch', trackId),
+    setOffset: (trackId, ms) => invoke('lyrics:setOffset', trackId, ms)
+  },
   app: {
     version: () => invoke('app:version'),
     showInFolder: (trackId) => invoke('app:showInFolder', trackId),

@@ -2,6 +2,7 @@ import { parseFile, type IAudioMetadata, type IPicture } from 'music-metadata'
 import { parseArtistCredits, type ArtistCredit } from '@shared/core/artists'
 import { parseFilename } from '@shared/core/filenameParser'
 import { clean, normalize } from '@shared/core/normalize'
+import { localLyrics, type LocalLyrics } from '../services/lyricsLocal'
 import type { FileEntry } from './walk'
 
 export interface ParsedTrack extends FileEntry {
@@ -31,6 +32,8 @@ export interface ParsedTrack extends FileEntry {
   compilation: boolean
   metaSource: 'tags' | 'filename' | 'mixed'
   picture?: IPicture
+  /** lyrics next to or inside the file (indexed for search; shown without another read) */
+  lyrics: LocalLyrics | null
   error?: string
 }
 
@@ -99,6 +102,7 @@ export async function readTrack(entry: FileEntry): Promise<ParsedTrack> {
   }
 
   const codec = clean(f?.codec)
+  const lyrics = await localLyrics(entry.path, meta, entry.hasLrc)
   const album = clean(c?.album) ?? (metaSource === 'filename' ? fromName.album : undefined)
 
   return {
@@ -129,6 +133,7 @@ export async function readTrack(entry: FileEntry): Promise<ParsedTrack> {
     compilation: !!c?.compilation,
     metaSource,
     picture: pickPicture(c?.picture),
+    lyrics,
     error
   }
 }

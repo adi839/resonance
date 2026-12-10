@@ -25,7 +25,8 @@ const app = await electron.launch({
   executablePath: require('electron'),
   args: [root],
   cwd: root,
-  env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_USER_DATA: profile, RESONANCE_TEST_FOLDERS: bulk }
+  // lyrics lookups (if a view asks) go to a closed local port, never the real LRCLIB
+  env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: 'http://127.0.0.1:9', RESONANCE_USER_DATA: profile, RESONANCE_TEST_FOLDERS: bulk }
 })
 app.process().stdout.on('data', (d) => {
   for (const line of String(d).split(/\r?\n/)) if (line.includes('[scanner]')) console.log(line.trim())

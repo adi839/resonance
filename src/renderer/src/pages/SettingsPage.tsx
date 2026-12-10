@@ -4,6 +4,7 @@ import { t } from '@shared/i18n'
 import type { ThemeMode } from '@shared/settings'
 import { Button, IconButton, Pill, Switch } from '../components/common/controls'
 import { formatRelative } from '../lib/format'
+import { cn } from '../lib/util'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -20,15 +21,42 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   )
 }
 
-function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+function SwitchRow({ label, hint, checked, onChange, disabled }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
-    <div className="mt-5 flex items-center justify-between gap-4">
-      <div className="min-w-0">
+    <div className="mt-5 flex items-center justify-between gap-4" aria-disabled={disabled || undefined}>
+      <div className={cn('min-w-0 transition-opacity', disabled && 'opacity-50')}>
         <div className="text-sm font-medium">{label}</div>
         {hint && <div className="mt-0.5 text-xs text-muted">{hint}</div>}
       </div>
-      <Switch checked={checked} onChange={onChange} label={label} />
+      <Switch checked={checked} onChange={onChange} label={label} disabled={disabled} />
     </div>
+  )
+}
+
+/** Online features (D46, D49): a master switch, then what each source may do. */
+function OnlineSection() {
+  const online = useSettings((s) => s.settings?.online)
+  const saveLrc = useSettings((s) => s.settings?.lyrics.saveLrcFiles ?? false)
+  const update = useSettings((s) => s.update)
+  if (!online) return null
+  return (
+    <Section title={t('settings.online')} hint={t('settings.onlineHint')}>
+      <SwitchRow label={t('settings.onlineEnabled')} hint={t('settings.onlineEnabledHint')} checked={online.enabled} onChange={(v) => void update({ online: { enabled: v } })} />
+      <SwitchRow
+        label={t('settings.onlineLyrics')}
+        hint={t('settings.onlineLyricsHint')}
+        checked={online.lyrics}
+        disabled={!online.enabled}
+        onChange={(v) => void update({ online: { lyrics: v } })}
+      />
+      <SwitchRow
+        label={t('settings.saveLrc')}
+        hint={t('settings.saveLrcHint')}
+        checked={saveLrc}
+        disabled={!online.enabled || !online.lyrics}
+        onChange={(v) => void update({ lyrics: { saveLrcFiles: v } })}
+      />
+    </Section>
   )
 }
 
@@ -158,6 +186,8 @@ export function SettingsPage() {
           <Button onClick={() => useUi.getState().setShortcuts(true)}>{t('shortcuts.show')}</Button>
         </div>
       </Section>
+
+      <OnlineSection />
 
       <HistorySection />
 

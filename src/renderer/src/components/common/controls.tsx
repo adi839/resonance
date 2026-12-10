@@ -146,16 +146,17 @@ export function Pill({ active, onClick, children }: { active: boolean; onClick: 
 }
 
 /** On/off switch (role="switch"); the label is the visible row text, linked by aria-labelledby or given here. */
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200',
+        'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 disabled:pointer-events-none disabled:opacity-40',
         checked ? 'bg-accent' : 'bg-fg/[0.18] hover:bg-fg/[0.24]'
       )}
     >
