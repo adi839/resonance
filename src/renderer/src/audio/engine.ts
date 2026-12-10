@@ -68,6 +68,8 @@ export class AudioEngine {
   private timer: ReturnType<typeof setInterval> | null = null
   /** deck still fading out after a transition */
   private fadingOut: { deck: Deck; until: number } | null = null
+  /** per-song URL version, bumped when Edit tags rewrote the file (D180) */
+  private versions = new Map<number, number>()
 
   constructor() {
     this.decks = [this.makeDeck('A'), this.makeDeck('B')]
@@ -240,7 +242,7 @@ export class AudioEngine {
     } else {
       if (sb.trackId != null) this.clearDeck(sb)
       old.trackId = trackId
-      old.el.src = mediaUrl(trackId)
+      old.el.src = this.url(trackId)
       this.setGain(old, 1, 0)
     }
     if (opts.gainDb != null) this.setNorm(this.active, opts.gainDb, 0)
@@ -296,6 +298,37 @@ export class AudioEngine {
     this.applyVolume(0.03)
   }
 
+  private url(trackId: number): string {
+    return mediaUrl(trackId, this.versions.get(trackId))
+  }
+
+  /**
+   * Edit tags rewrote these files (same songs, new bytes: the audio sits at other offsets now). The active
+   * deck reloads at the same position and keeps playing or paused; a standby deck holding one of them is
+   * cleared and loads the new file when its turn comes (D180).
+   */
+  refresh(trackIds: number[]): void {
+    const ids = new Set(trackIds)
+    for (const id of ids) this.versions.set(id, (this.versions.get(id) ?? 0) + 1)
+    this.finishFade()
+    const sb = this.standby
+    if (sb.trackId != null && ids.has(sb.trackId)) this.clearDeck(sb)
+    const deck = this.active
+    if (deck.trackId == null || !ids.has(deck.trackId) || !deck.el.getAttribute('src')) return
+    const wasPlaying = !deck.el.paused
+    const at = deck.el.currentTime
+    deck.el.src = this.url(deck.trackId)
+    deck.el.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (this.active !== deck) return
+        if (at > 0) deck.el.currentTime = at
+        if (wasPlaying) void this.play()
+      },
+      { once: true }
+    )
+  }
+
   /* ───────── scheduling ───────── */
 
   private startTimer(): void {
@@ -318,7 +351,7 @@ export class AudioEngine {
     if (remaining <= PRELOAD_LEAD_S && sb.trackId !== this.next.trackId && sb !== this.fadingOut?.deck) {
       sb.trackId = this.next.trackId
       this.setNorm(sb, this.next.gainDb ?? 0, 0)
-      sb.el.src = mediaUrl(this.next.trackId)
+      sb.el.src = this.url(this.next.trackId)
       sb.el.load()
       return
     }

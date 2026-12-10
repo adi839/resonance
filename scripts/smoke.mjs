@@ -5,6 +5,7 @@
  * screenshots every main view, plays/seeks/skips, and exercises the folder watcher.
  * Screenshots and a JSON report land in .test-data/smoke/.
  */
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -26,6 +27,7 @@ if (packagedExe ? !existsSync(packagedExe) : !existsSync(join(root, 'out', 'main
 if (!existsSync(library)) throw new Error('Run `npm run fixtures` first')
 
 rmSync(outDir, { recursive: true, force: true })
+rmSync(join(library, 'Tag Edit Test'), { recursive: true, force: true }) // left by an interrupted run
 rmSync(profile, { recursive: true, force: true })
 rmSync(onboardingProfile, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
@@ -116,10 +118,14 @@ async function until(fn, timeout = 15000, step = 200) {
   return last
 }
 
+// The test window opens without focus (RESONANCE_TEST_INACTIVE) so you can keep working, but Chromium stops
+// painting a window it finds covered by others: no frames, no screenshots. Keep it painting regardless.
+const chromiumArgs = ['--disable-features=CalculateNativeWinOcclusion']
+
 async function launch(env) {
   const app = await electron.launch({
     executablePath: packagedExe ?? electronPath,
-    args: packagedExe ? [] : [root],
+    args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
     env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', ...env }
   })
@@ -133,7 +139,17 @@ async function launch(env) {
   return { app, win }
 }
 
-const shot = (win, name) => win.screenshot({ path: join(outDir, `${name}.png`) })
+// Screenshots are for looking at, not checks: one that can't be taken (the window minimized or hidden while
+// someone works at this machine) is retried once, then noted in the report instead of ending the run (D185).
+const shot = async (win, name) => {
+  for (let i = 0; i < 2; i++) {
+    try {
+      return await win.screenshot({ path: join(outDir, `${name}.png`), timeout: 15000 })
+    } catch (e) {
+      if (i === 1) report.console.push(`[warning] screenshot ${name} not taken: ${String(e.message).split('\n')[0]}`)
+    }
+  }
+}
 const go = async (win, hash) => {
   await win.evaluate((h) => (location.hash = h), hash)
   await sleep(700)
@@ -1408,6 +1424,98 @@ const remembered = await app.evaluate(() => globalThis.__resonance.playerState.g
 check('Ctrl+Shift+M opens the mini player, its button goes back, and its place is remembered', !!viaKey && !!viaButton && !!remembered?.width, remembered)
 await win.setViewportSize({ width: 1360, height: 860 }).catch(() => {})
 await store((s) => s.pause())
+
+/* ───────── 3l. Edit tags: nothing is written before the user confirms; then the library follows ───────── */
+// on a copy of a fixture song, in a folder of its own (the fixture itself must never change)
+const tagDir = join(library, 'Tag Edit Test')
+const tagSource = join(library, 'Kito & Mara', 'Neon Coast (2021)', '04 Coastline.mp3')
+const tagFile = join(tagDir, 'Coastline copy.mp3')
+const fileHash = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
+const sourceHash = fileHash(tagSource)
+mkdirSync(tagDir, { recursive: true })
+copyFileSync(tagSource, tagFile)
+const rowOf = (id) => win.evaluate(async (i) => (await window.resonance.library.getTracks(0, 5000)).rows.find((t) => t.id === i) ?? null, id)
+const tagRow = await until(() => win.evaluate(async (p) => (await window.resonance.library.getTracks(0, 5000)).rows.find((t) => t.path.toLowerCase() === p.toLowerCase()) ?? null, tagFile), 20000, 400)
+check('a copy of a fixture song is indexed for the tag editor', !!tagRow, tagRow ? undefined : 'not seen within 20 s')
+if (tagRow) {
+  await go(win, `#/library/folders?path=${encodeURIComponent(tagDir)}`)
+  const tagRowEl = win.locator(`[role="row"][data-track-id="${tagRow.id}"]`)
+  await tagRowEl.waitFor({ timeout: 5000 }).catch(() => {})
+  const editor = win.getByTestId('tag-editor')
+  const openEditor = async () => {
+    await tagRowEl.click({ button: 'right' })
+    await win.getByRole('menuitem', { name: 'Edit tags…' }).click()
+    await win.getByTestId('tag-title').waitFor({ timeout: 8000 }).catch(() => {})
+  }
+  const fill = async () => {
+    await win.getByTestId('tag-title').fill('Coastline (Tag Test)')
+    await win.getByTestId('tag-album').fill('Tag Test Album')
+    await win.getByTestId('tag-year').fill('2024')
+    await win.getByTestId('tag-trackNo').fill('1')
+  }
+  const fieldValues = () =>
+    win.evaluate(() => Object.fromEntries(['title', 'artist', 'album', 'albumArtist', 'genre', 'year', 'trackNo', 'trackTotal', 'discNo'].map((f) => [f, document.querySelector(`[data-testid="tag-${f}"]`)?.value ?? null])))
+
+  await openEditor()
+  const shown = await fieldValues()
+  check('Edit tags (song menu) shows what the file holds', shown.title === 'Coastline' && shown.artist === 'Kito & Mara' && shown.album === 'Neon Coast' && shown.albumArtist === 'Kito & Mara' && shown.genre === 'Synthwave' && shown.year === '2021' && shown.trackNo === '4' && shown.trackTotal === '4' && shown.discNo === '', shown)
+  await fill()
+  const reviewState = () =>
+    win.evaluate(() => {
+      const b = document.querySelector('[data-testid="tag-review"]')
+      return b ? { disabled: b.disabled, opacity: getComputedStyle(b).opacity } : null
+    })
+  const reviewOn = await until(async () => { const r = await reviewState(); return r && !r.disabled && r.opacity === '1' ? r : null }, 3000, 50)
+  check('Review changes turns on once a field changes', !!reviewOn, reviewOn ?? (await reviewState()))
+  await shot(win, '55-tag-editor')
+  await win.getByTestId('tag-review').click()
+  await win.getByTestId('tag-confirm').waitFor({ timeout: 3000 }).catch(() => {})
+  const listed = await win.getByTestId('tag-confirm').innerText().catch(() => '')
+  const changes = await win.getByTestId('tag-change').count()
+  const writeLabel = await win.getByTestId('tag-write').innerText().catch(() => '')
+  check('before writing, a confirmation lists the file and every change', listed.includes('Coastline copy.mp3') && listed.includes('Tag Test Album') && changes === 4 && writeLabel.includes('Change 1 file') && fileHash(tagFile) === sourceHash, { changes, writeLabel, listed: listed.slice(0, 160) })
+  await shot(win, '56-tag-confirm')
+  await win.getByTestId('tag-back').click()
+  const kept = await win.getByTestId('tag-title').inputValue().catch(() => '')
+  await win.getByTestId('tag-cancel').click()
+  await editor.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {})
+  await sleep(600)
+  check('Back keeps the edits; Cancel closes and the file is untouched', kept === 'Coastline (Tag Test)' && !(await editor.isVisible().catch(() => false)) && fileHash(tagFile) === sourceHash, { kept })
+
+  // now for real, while the song plays (Windows can't replace an open file: it is moved aside, D179)
+  await tagRowEl.dblclick()
+  await until(async () => { const p = await P(); return p.currentId === tagRow.id && p.isPlaying && p.positionMs > 300 ? p : null }, 6000)
+  await store((s) => s.seek(4000))
+  await sleep(300)
+  await openEditor()
+  await fill()
+  await win.getByTestId('tag-review').click()
+  await win.getByTestId('tag-write').click()
+  const closedAfterWrite = await until(async () => ((await editor.isVisible().catch(() => false)) ? null : true), 15000)
+  const edited = await until(async () => { const r = await rowOf(tagRow.id); return r?.title === 'Coastline (Tag Test)' ? r : null }, 15000, 300)
+  check('confirming writes the tags, and the same song in the library shows them', !!closedAfterWrite && !!edited && edited.album === 'Tag Test Album' && edited.year === 2024 && edited.trackNo === 1 && edited.artist === 'Kito & Mara' && edited.albumId !== tagRow.albumId, edited && { title: edited.title, album: edited.album, year: edited.year, no: edited.trackNo })
+  check('the edit keeps the cover and ReplayGain, and leaves no temp files', !!edited && edited.coverHash === tagRow.coverHash && edited.rgTrackGain === tagRow.rgTrackGain && readdirSync(tagDir).join() === 'Coastline copy.mp3', { files: readdirSync(tagDir), rg: [tagRow.rgTrackGain, edited?.rgTrackGain] })
+  const goesOn = await until(async () => { const p = await P(); return p.currentId === tagRow.id && p.isPlaying && p.positionMs > 4000 ? p : null }, 5000)
+  check('the song playing goes on from where it was after its tags change', !!goesOn, goesOn ? Math.round(goesOn.positionMs) : await P())
+  await shot(win, '57-tag-edited')
+  await store((s) => s.pause())
+
+  // the album card menu edits the shared fields of all its songs
+  await go(win, '#/library/albums')
+  await win.locator('[role="link"]', { hasText: 'Tag Test Album' }).first().click({ button: 'right' })
+  await win.getByRole('menuitem', { name: 'Edit album tags…' }).click()
+  await win.getByTestId('tag-album').waitFor({ timeout: 8000 }).catch(() => {})
+  const albumShown = await fieldValues()
+  await win.getByTestId('tag-year').fill('2025')
+  await win.getByTestId('tag-review').click()
+  await win.getByTestId('tag-write').click()
+  const albumEdited = await until(async () => { const r = await rowOf(tagRow.id); return r?.year === 2025 ? r : null }, 15000, 300)
+  check('Edit album tags (album menu) shows the shared fields and writes them', albumShown.album === 'Tag Test Album' && albumShown.title === null && !!albumEdited && albumEdited.title === 'Coastline (Tag Test)', albumShown)
+
+  rmSync(tagDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  const tagGone = await until(async () => !(await rowOf(tagRow.id)), 20000, 500)
+  check('the copy goes away again, and the fixture song never changed', !!tagGone && fileHash(tagSource) === sourceHash)
+}
 
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)

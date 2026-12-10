@@ -6,8 +6,9 @@ export function coverUrl(hash: string | null | undefined, size: 64 | 256 | 640):
   return hash ? `resonance://cover/${hash}/${size}` : null
 }
 
-export function mediaUrl(trackId: number): string {
-  return `resonance://media/${trackId}`
+/** `version` changes the URL after Edit tags rewrote the file, so no cached bytes of the old file are reused. */
+export function mediaUrl(trackId: number, version?: number): string {
+  return version ? `resonance://media/${trackId}?v=${version}` : `resonance://media/${trackId}`
 }
 
 /** Deterministic pleasant gradient for items without artwork. */

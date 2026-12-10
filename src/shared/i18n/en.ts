@@ -235,7 +235,58 @@ export const en = {
     removeFromQueue: 'Remove from queue',
     songRadio: 'Go to song radio',
     artistRadio: 'Go to artist radio',
-    albumRadio: 'Go to album radio'
+    albumRadio: 'Go to album radio',
+    editTags: 'Edit tags…',
+    editAlbumTags: 'Edit album tags…'
+  },
+  tags: {
+    title: 'Edit tags',
+    albumTitle: 'Edit album tags',
+    albumHint: {
+      one: 'Changes are written into the file of the one song on “{name}”.',
+      other: 'Changes are written into the files of all {count} songs on “{name}”. A field that differs between them stays as it is unless you type a value.'
+    },
+    reading: 'Reading tags…',
+    fields: {
+      title: 'Title',
+      artist: 'Artist',
+      album: 'Album',
+      albumArtist: 'Album artist',
+      genre: 'Genre',
+      year: 'Year',
+      trackNo: 'Track',
+      trackTotal: 'Tracks',
+      discNo: 'Disc',
+      discTotal: 'Discs'
+    },
+    of: 'of',
+    several: 'Several values',
+    severalHint: 'Separate several with ;',
+    notSet: 'Not set',
+    shownAs: 'Not set — shown as “{value}”',
+    invalidNumber: 'A whole number from 1 to {max}',
+    review: 'Review changes',
+    confirmTitle: { one: 'Change the tags of {count} file?', other: 'Change the tags of {count} files?' },
+    confirmBody: 'Resonance writes the new tags into these files. The audio itself isn’t touched.',
+    empty: 'empty',
+    write: { one: 'Change {count} file', other: 'Change {count} files' },
+    writing: 'Writing tags…',
+    saved: { one: 'Tags saved', other: 'Tags saved to {count} files' },
+    skipped: { one: '{count} file can’t be changed', other: '{count} files can’t be changed' },
+    partialTitle: 'Some files weren’t changed',
+    partial: 'Changed {written} of {total} files. The others were left as they were:',
+    readFailed: 'Resonance couldn’t read the tags of these songs.',
+    errors: {
+      missing: 'The file is missing.',
+      unsupported: 'This kind of file can’t be edited.',
+      readOnly: 'The file is read-only.',
+      unreadable: 'The file looks damaged.',
+      changed: 'The file changed after the editor opened it. Open the editor again.',
+      busy: 'Another program is using the file.',
+      noSpace: 'The disk is full.',
+      verify: 'The new tags didn’t read back correctly, so the file was left as it was.',
+      failed: 'Something went wrong, so the file was left as it was.'
+    }
   },
   mixes: {
     madeForYou: 'Made for you',

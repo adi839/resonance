@@ -2,6 +2,7 @@ import { app, BrowserWindow, nativeTheme, net } from 'electron'
 import { resolve } from 'node:path'
 import scannerWorkerPath from './workers/scanner.worker?modulePath'
 import analyticsWorkerPath from './workers/analytics.worker?modulePath'
+import tagsWorkerPath from './workers/tags.worker?modulePath'
 import { openDatabase, type DB } from './db/connection'
 import { LibraryRepo } from './db/libraryRepo'
 import { broadcast, markInternal, registerIpc, testHooks } from './ipc/router'
@@ -17,6 +18,7 @@ import { NetClient } from './net/netClient'
 import { EnrichmentService } from './services/enrichment'
 import { StorageService } from './services/storage'
 import { MiniPlayer } from './miniPlayer'
+import { TagEditorService, WorkerTagsBackend } from './services/tagEditor'
 import { setTrackLyrics } from './db/searchIndex'
 import { appPaths } from './paths'
 import { registerProtocol, registerSchemePrivileges } from './protocol'
@@ -46,6 +48,7 @@ let desktop: DesktopIntegration | null = null
 let analytics: AnalyticsClient | null = null
 let features: FeatureService | null = null
 let enrichment: EnrichmentService | null = null
+let tagEditor: TagEditorService | null = null
 
 /**
  * Ask the renderer for its final player state and wait for it (or 800 ms) — once per quit.
@@ -185,6 +188,12 @@ if (!app.requestSingleInstanceLock()) {
       onAnalyzed: announceAnalysis,
       onState: announceAnalysis
     })
+    // Edit tags (D175): the tags worker writes what the user confirmed; the scanner then reads those files again
+    const rescanning = scanner
+    tagEditor = new TagEditorService(new WorkerTagsBackend(tagsWorkerPath), {
+      pathOf: (id) => repo.liveTrackPath(id),
+      rescan: (paths) => rescanning.paths(paths, [], [], true)
+    })
     desktop = new DesktopIntegration({
       getWindow: () => mainWindow,
       send: (cmd) => broadcast('player:command', cmd),
@@ -193,10 +202,10 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
-    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini }
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor })
 
     let wasScanning = false
     scanner.on('progress', (p) => {
@@ -291,6 +300,7 @@ app.on('before-quit', (e) => {
       await watcher?.close()
       await scanner?.stop()
       await analytics?.stop()
+      await tagEditor?.stop()
       db?.close()
     } finally {
       app.exit(0)

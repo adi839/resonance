@@ -19,8 +19,20 @@ export function extOf(path: string): string {
   return dot > slash ? path.slice(dot).toLowerCase() : ''
 }
 
+/**
+ * Edit tags writes into a copy next to the file before swapping it in (D179): "Song.resonance-tmp-1a2b3c4d.mp3".
+ * The walker and the watcher never index such a copy.
+ */
+const TAG_TEMP_RE = /\.resonance-tmp-[0-9a-f]{8}\.[^./\\]+$/i
+
+export function tagTempName(fileName: string, token: string): string {
+  const ext = extOf(fileName)
+  const stem = fileName.slice(0, fileName.length - ext.length).slice(0, 150)
+  return `${stem}.resonance-tmp-${token}${ext}`
+}
+
 export function isAudioPath(path: string): boolean {
-  return AUDIO_EXTENSIONS.has(extOf(path))
+  return AUDIO_EXTENSIONS.has(extOf(path)) && !TAG_TEMP_RE.test(path)
 }
 
 export const COVER_FILE_NAMES = ['cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall', 'artwork']

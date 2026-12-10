@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TAG_MAX_FILES, TAG_NUMBER_MAX, TAG_TEXT_MAX } from '@shared/tags'
 
 const int = z.number().int()
 const id = int.min(0)
@@ -79,3 +80,29 @@ export const exportRectSchema = z.object({
   width: z.number().min(1).max(20_000),
   height: z.number().min(1).max(20_000)
 })
+
+/** Edit tags (D175): only the fields the dialog changed, each bounded; anything else is refused. */
+const tagText = z.string().max(TAG_TEXT_MAX)
+const tagNumber = (max: number) => int.min(1).max(max).nullable()
+export const tagChangesSchema = z.strictObject({
+  title: tagText.optional(),
+  artist: tagText.optional(),
+  album: tagText.optional(),
+  albumArtist: tagText.optional(),
+  genre: tagText.optional(),
+  year: tagNumber(TAG_NUMBER_MAX.year).optional(),
+  trackNo: tagNumber(TAG_NUMBER_MAX.trackNo).optional(),
+  trackTotal: tagNumber(TAG_NUMBER_MAX.trackTotal).optional(),
+  discNo: tagNumber(TAG_NUMBER_MAX.discNo).optional(),
+  discTotal: tagNumber(TAG_NUMBER_MAX.discTotal).optional()
+})
+export const tagWriteSchema = z
+  .array(
+    z.strictObject({
+      trackId: int.positive(),
+      changes: tagChangesSchema,
+      stamp: z.strictObject({ size: int.min(0), mtimeMs: int.min(0) })
+    })
+  )
+  .min(1)
+  .max(TAG_MAX_FILES)

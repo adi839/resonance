@@ -18,6 +18,8 @@ asarUnpack:
   - '**/node_modules/better-sqlite3/**'
   - '**/node_modules/sharp/**'
   - '**/node_modules/@img/**'
+  # Edit tags' library is LGPL-2.1: it stays a plain folder anyone can replace with a modified copy (D175)
+  - '**/node_modules/node-taglib-sharp/**'
 # better-sqlite3 and sharp load N-API binaries that work in Node and Electron alike: nothing to rebuild
 npmRebuild: false
 electronLanguages:

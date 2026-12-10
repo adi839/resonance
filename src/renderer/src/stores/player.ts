@@ -412,6 +412,12 @@ export function restoreQueue(saved: QueueState, positionMs: number, savedTrackId
   armNext()
 }
 
+/** Edit tags rewrote these songs' files: playback carries on from the new files (D180). */
+export function reloadEdited(trackIds: number[]): void {
+  engine.refresh(trackIds)
+  armNext()
+}
+
 /** Connect engine events to the store; apply volume and engine settings. */
 export function initPlayer(): () => void {
   const store = usePlayer

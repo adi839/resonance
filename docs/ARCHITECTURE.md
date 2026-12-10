@@ -1,6 +1,6 @@
 # Resonance — Architecture
 
-Status: **M0 design, updated as milestones land (M5 done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
+Status: **M0 design, updated as milestones land (M7 and Edit tags done)**. Research behind these choices: [RESEARCH.md](RESEARCH.md).
 Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 
 ---
@@ -18,7 +18,8 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 │ typed IPC router (zod-validated)                                                                     │
 │                                                                                                      │
 │   ├─ worker_thread: scanner      (walk, music-metadata, covers via sharp, palettes, own DB conn)     │
-│   └─ worker_thread: analytics    (stats + Wrapped since M4; recommender since M6; own DB conn)       │
+│   ├─ worker_thread: analytics    (stats + Wrapped since M4; recommender since M6; own DB conn)       │
+│   └─ worker_thread: tags         (Edit tags: node-taglib-sharp; started on use, no DB conn)          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
         ▲ IPC (contextBridge, typed)            ▲ IPC                         ▲ IPC
 ┌───────┴──────────── Main renderer ────────┐ ┌─┴──────── Mini renderer ──┐ ┌─┴──── Analysis renderer (hidden) ────┐
@@ -32,15 +33,16 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 Rules:
 - **contextIsolation: true, nodeIntegration: false, sandbox: true** for every renderer. The preload exposes a
   single typed `window.resonance` object built from `contextBridge`.
-- **The UI thread never does heavy work.** Scanning, stats and recommendation run in `worker_threads`; feature
-  extraction runs in a separate renderer process. The main process only runs short indexed queries
+- **The UI thread never does heavy work.** Scanning, stats, recommendation and tag editing run in
+  `worker_threads`; feature extraction runs in a separate renderer process. The main process only runs short indexed queries
   (target < 5 ms) and never decodes audio or images.
 - **The main renderer owns playback.** Web Audio lives there. It uses `backgroundThrottling: false`
   so timers keep running when the window is hidden or the mini-player is showing.
 - **Workers open their own SQLite connections** (WAL mode allows one writer plus concurrent readers). Large
   writes (scan batches, neighbour caches) happen in workers inside transactions of about 500 rows.
 - The renderer can only reach audio and covers through `resonance://` URLs keyed by **id/hash**, never by
-  file path.
+  file path. Edit tags names songs by id too; main looks up their files.
+- **Audio files are never written**, except by Edit tags after the user confirms (D49, D175–D184).
 
 ---
 
@@ -120,6 +122,24 @@ Rules:
    the result (`analysis.done`, zod-checked in main). It waits between songs, so a core is never pinned.
 3. Main writes `audio_features`, including the 22-number similarity vector, and announces progress at
    most once a second. The window closes 4 s after the last job.
+
+**Edit tags** (after M7, D175–D184: `main/tags/tagFile.ts`, `main/services/tagEditor.ts`,
+`renderer/src/components/tags/TagEditorDialog.tsx`)
+1. **Edit tags…** (song menu) or **Edit album tags…** (album card menu) opens the dialog, which calls
+   `tags.read(trackIds)`. Main maps the ids to files and the **tags worker** reads them with
+   node-taglib-sharp, 40 files per call: the values, which fields hold several values (D177) and a stamp
+   (size + mtime).
+2. The user edits. **Review changes** works out, per file, the fields that really change and lists them all
+   (file name and folder, old → new). Nothing has been written yet; Back and Cancel write nothing.
+3. On **Change N files**, `tags.write(items)` (zod: bounded fields, ≤ 2,000 files) joins a queue in main and
+   the worker writes one file at a time (D179): stamp check → copy next to the file → edit the copy → verify
+   it with node-taglib-sharp and music-metadata → stamp check → rename the copy over the original. When
+   Windows won't replace the original because it is open (the song playing), the original moves aside, the
+   copy is renamed in and the original is deleted.
+4. Main hands the written paths to the scanner with `force`, which re-reads them like any change: the deltas
+   update the library cache, search, albums, playlists and recommendations, and the songs keep their ids.
+5. The renderer reloads an edited song that is playing from a new URL, at the same position; a pre-loaded
+   next song is loaded again when its turn comes (D180).
 
 ---
 
@@ -445,6 +465,10 @@ interface ResonanceApi {
     onChanged(cb: (s: Settings) => void): Unsubscribe;
   };
   features: { status(): Promise<FeatureProgress>; onProgress(cb: (p: FeatureProgress) => void): Unsubscribe };
+  tags: {                                                          // Edit tags, after M7 (D175–D184)
+    read(trackIds: number[]): Promise<TagFileInfo[]>;                // each file's own tags and stamp, or why not
+    write(items: TagWriteItem[]): Promise<TagWriteResult>;           // only what the confirmation step showed
+  };
   app: {
     version(): Promise<string>;  platform: string;
     showInFolder(trackId: number): Promise<void>;                    // Explorer, file selected
@@ -718,6 +742,9 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   preferred, or when the visualizer setting is off (D55); the same rule pauses the Now Playing cover drift.
 - Error handling: a decode/network error on a deck marks the track `unplayable` for the session and skips
   to the next track.
+- **Edit tags** (D180): `engine.refresh(trackIds)` bumps a per-song URL version
+  (`resonance://media/<id>?v=<n>`), clears a standby deck that holds an edited song, and reloads the active
+  deck at the same position, playing or paused, because the audio sits at other offsets in the new file.
 
 ---
 
@@ -770,6 +797,9 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   pick playlists). A summary follows ("42 matched · 5 to review · 3 missing"), then a review screen
   (accept / pick another / ignore). Imported playlists show their source and "42 of 50 available";
   missing songs appear greyed at their position with a "Find in store" menu.
+- **Edit tags** (after M7, D178): a two-step dialog. The form shows the file's own tags (an album edit
+  shows the shared fields; "Several values" where the songs differ); the confirmation lists every file that
+  will change with each change, old → new, and only its button writes.
 - **i18n**: `src/shared/i18n/en.ts` holds every string, with typed keys. `t(key, vars)` handles
   interpolation and plurals via `Intl.PluralRules`, which already supports Romanian's one/few/other forms.
 
@@ -812,7 +842,7 @@ resonance/
 └─ src/
    ├─ shared/                      # pure TS, no Electron/DOM imports
    │  ├─ ipc/contract.ts           # every channel, request and event type
-   │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts
+   │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts  tags.ts (Edit tags: fields, limits, diffs)
    │  ├─ core/  queue  shuffle  playClassifier  lrc  filenameParser  artists  normalize  fuzzy  palette  color
    │  │         spectrum  audioFeatures  audioDsp  audioFormats  listenClock  localTime  playlistMatch  importParsers
    │  │         recommender/ affinity  cooccurrence  similarity  kmeans  mixes  radio
@@ -822,21 +852,22 @@ resonance/
    │  ├─ db/  connection.ts  migrations.ts  libraryRepo.ts  searchIndex.ts
    │  ├─ ipc/  router.ts  schemas.ts (zod)
    │  ├─ scan/  scanner.ts  walk.ts  metadata.ts  covers.ts  writer.ts  messages.ts   (inside the scanner worker)
+   │  ├─ tags/  tagFile.ts (node-taglib-sharp: read, safe write, verification; inside the tags worker)
    │  ├─ services/  folders  watcher  scannerController  settings  playerState  history  stats  analytics  search
    │  │             lyrics  lyricsLocal  feedback  features  recommender  playlists  smartRules  playlistMatcher
-   │  │             enrichment  storage
+   │  │             enrichment  storage  tagEditor
    │  ├─ net/  netClient.ts (online switch, queue per host, timeouts, cache)  lrclib.ts  coverArt.ts  lastfm.ts
-   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender, playlist matching)
+   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender, playlist matching)  tags.worker.ts
    ├─ preload/  index.ts (window.resonance)  analysis.ts (analysis window only)
    └─ renderer/
       ├─ index.html  analysis.html  analysis/main.ts (hidden analysis window)
       └─ src/
          ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
          ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
-         ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui
+         ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui  tagEditor
          ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
          ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
-         │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  common/
+         │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  common/
          └─ lib/  dynamicColor  format  shortcuts  theme  stats  genreColor  util
 tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 ```
@@ -871,6 +902,11 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     rules (text, numbers, dates, likes, any/all, order and limit, sanitising rules from outside), M3U8 export; the Last.fm and MusicBrainz / Cover Art Archive
     clients (key checks, parsing, strict album match), online enrichment (covers applied once, Last.fm
     links and tags, a rejected key, offline) and Clear cache (what goes, what stays).
+  - Edit tags (D184): `main/tags/tagFile.test.ts` makes one file per format with ffmpeg in its own temp
+    folder and edits copies only (every field read back by node-taglib-sharp, music-metadata and the
+    scanner; decoded audio MD5 unchanged; cover and ReplayGain kept; no temp file left; stale, read-only,
+    open, damaged and unsupported files); `main/services/tagEditor.test.ts` (ids to files, order, one write
+    at a time, rescans, leftovers) and `shared/tags.test.ts` (diffs, numbers, several values, temp names).
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
@@ -878,7 +914,7 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
   and scan diffing.
 - `scripts/smoke.mjs` drives the built app end to end (onboarding, library, playback, Now Playing, history,
   lyrics, recommendations, playlists and import, settings, online covers and Last.fm, storage, mini player,
-  restart: 171 checks). It serves mock LRCLIB, MusicBrainz, Cover Art Archive and Last.fm servers on
+  Edit tags on a copy of a fixture song, restart: 181 checks). It serves mock LRCLIB, MusicBrainz, Cover Art Archive and Last.fm servers on
   localhost; their `RESONANCE_*_URL` overrides are honoured only with `RESONANCE_TEST_HOOKS`, so no test
   reaches a real service. `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
   `scripts/scale.mjs` checks 20k tracks (scan, scroll, search, recommendations, playlists, import), and
@@ -896,7 +932,8 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
   `scripts/make-icon.mjs`.
 - Only `out/**` and the production dependencies ship. better-sqlite3 13 and sharp load **N-API prebuilds**
   that work in Node and Electron alike, so packaging rebuilds nothing (`npmRebuild: false`); other
-  platforms' binaries and sharp's wasm fallback are left out; `asarUnpack` keeps the native modules on disk.
+  platforms' binaries and sharp's wasm fallback are left out; `asarUnpack` keeps the native modules on disk,
+  and node-taglib-sharp too, so the LGPL library stays a separate folder anyone can replace (D175).
   Chromium locales are trimmed to en-US and ro (D141).
 - NSIS cannot open paths longer than 260 characters: release builds run in a clean clone at a short path,
   which also ties every installer to a commit (D142). `SMOKE_EXE=<…>/win-unpacked/Resonance.exe npm run
@@ -917,3 +954,4 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | M5 ✓ | LRC parser (+tests), NetClient + LRCLIB client, lyrics service (sidecar/embedded/LRCLIB, cache, retries), scan-time local lyrics, lyrics view (panel + Now Playing), offset adjuster, lyrics search (`lyrics_fts`), Online settings |
 | M6 ✓ | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
 | M7 ✓ | playlists + smart playlists + placeholders + M3U8 export (§5.9), **file-based playlist import** (Spotify data, CSV, M3U, text; song lists only, matched to local files; §5.8; account/API import postponed, D161), settings completed (playback, online, desktop, storage), EQ / crossfade / normalisation, mini player, MusicBrainz + Cover Art Archive covers and Last.fm similar artists (§5.10), storage and Clear cache (§5.11), README; NSIS packaging since 0.5.0 |
+| After M7 ✓ | **Edit tags** (stretch goal D50): tags worker with node-taglib-sharp, safe write with verification, two-step dialog with confirmation, forced rescan and playback reload (D175–D184) |

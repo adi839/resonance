@@ -34,9 +34,10 @@ export class ScannerController extends EventEmitter {
     this.post({ type: 'reindex' })
   }
 
-  paths(changed: string[], removed: string[], removedDirs: string[]): void {
+  /** `force`: re-read `changed` even when size and mtime match the library (files Edit tags rewrote) */
+  paths(changed: string[], removed: string[], removedDirs: string[], force = false): void {
     if (!changed.length && !removed.length && !removedDirs.length) return
-    this.post({ type: 'paths', changed, removed, removedDirs })
+    this.post({ type: 'paths', changed, removed, removedDirs, force })
   }
 
   async stop(): Promise<void> {

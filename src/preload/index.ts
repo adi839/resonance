@@ -120,6 +120,10 @@ const api: ResonanceApi = {
     setMini: (on) => invoke('window:setMini', on),
     isMini: () => invoke('window:isMini'),
     onMini: (cb) => on('window:mini', cb)
+  },
+  tags: {
+    read: (trackIds) => invoke('tags:read', trackIds),
+    write: (items) => invoke('tags:write', items)
   }
 }
 

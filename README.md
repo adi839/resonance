@@ -41,6 +41,11 @@ Updating is the same as installing: run the newer installer over the old version
   by dragging a song onto a playlist in the sidebar; reorder by dragging. **Smart playlists** fill
   themselves from rules (genre, artist, year, plays, skips, BPM, date added, last played, liked…).
   Export any playlist as an `.m3u8` file other players open.
+- **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,
+  year, track or disc number, or right-click an album → **Edit album tags…** to change what all its songs
+  share. Before anything is written, Resonance lists every file it will change and each change, old → new;
+  nothing changes until you confirm. It edits a copy, checks it and only then swaps it in, so a file is
+  never left half-written, and the song that's playing keeps playing.
 - **Import playlists** from Spotify, YouTube Music and other players: Resonance reads the **song list** and
   matches it to the files you already have. Songs you don't have stay in the playlist as placeholders, fill
   in by themselves when the file shows up in your music folders, and *Find in store* searches Bandcamp,
@@ -86,7 +91,8 @@ never touches the network. When they are on, only what a lookup needs is sent:
 - Last.fm (only if you enter an API key): artist names.
 
 If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
-apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified.
+apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified,
+except when you use **Edit tags** and confirm the changes it lists.
 
 ## Build from source
 
@@ -95,7 +101,7 @@ Requires Node.js 22 or newer on Windows 10/11.
 ```powershell
 npm install
 npm run dev         # run with hot reload
-npm test            # unit tests (Vitest)
+npm test            # unit tests (Vitest); the tag-editing tests also use ffmpeg when it is on PATH
 npm run typecheck
 npm run dist        # Windows installer in release/<version>/
 ```
@@ -110,7 +116,6 @@ screenshots above. The tests never reach the real online services: they run agai
 
 ## Not in this version
 
-- Editing tags (planned as an option that always asks before changing a file).
 - Connecting a Spotify account or pasting a YouTube Music link to import from: import works from files.
 - Selecting several songs at once in a list (add whole albums, artists or playlists from their menus).
 

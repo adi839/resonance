@@ -8,7 +8,7 @@ import type { ExportRect, PlayerSave, PlayerSnapshot, PlayEventInput } from '@sh
 import type { LibraryRepo } from '../db/libraryRepo'
 import type { DesktopIntegration } from '../desktop'
 import type { PlayerStateService } from '../services/playerState'
-import { exportRectSchema, playEventSchema, playerSaveSchema, playerSnapshotSchema, statsRangeSchema, wrappedPeriodSchema } from './schemas'
+import { exportRectSchema, playEventSchema, playerSaveSchema, playerSnapshotSchema, statsRangeSchema, tagWriteSchema, wrappedPeriodSchema } from './schemas'
 import type { AnalyticsClient } from '../services/analytics'
 import type { HistoryService } from '../services/history'
 import type { FeedbackService } from '../services/feedback'
@@ -24,6 +24,8 @@ import type { CoverStore } from '../scan/covers'
 import type { EnrichmentService } from '../services/enrichment'
 import type { StorageService } from '../services/storage'
 import type { MiniPlayer } from '../miniPlayer'
+import type { TagEditorService } from '../services/tagEditor'
+import { TAG_MAX_FILES, type TagWriteItem } from '@shared/tags'
 import { ImportFormatError, parsePlaylistFile } from '@shared/core/importParsers'
 import {
   MAX_IMPORT_ITEMS,
@@ -103,6 +105,8 @@ export interface IpcDeps {
   storage: StorageService
   enrichment: EnrichmentService
   mini: MiniPlayer
+  /** Edit tags (D175) */
+  tags: TagEditorService
 }
 
 const none = z.tuple([])
@@ -174,7 +178,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini } = deps
+  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags } = deps
   registerPlaylistIpc(deps)
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
@@ -280,6 +284,9 @@ export function registerIpc(deps: IpcDeps): void {
     const path = repo.trackPath(trackId)
     if (path) shell.showItemInFolder(path)
   })
+  // Edit tags (D175): reads and writes happen in the tags worker; a write is only what the user confirmed
+  handle('tags:read', z.tuple([z.array(int.positive()).min(1).max(TAG_MAX_FILES)]), (ids) => tags.read(ids))
+  handle('tags:write', z.tuple([tagWriteSchema]), (items) => tags.write(items as TagWriteItem[]))
 }
 
 const ruleSchema = z.object({

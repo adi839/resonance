@@ -29,6 +29,7 @@ import type {
   WrappedPeriod
 } from '../types'
 import type { DeepPartial, Settings } from '../settings'
+import type { TagFileInfo, TagWriteItem, TagWriteResult } from '../tags'
 import type {
   AddResult,
   ImportCommitPlaylist,
@@ -108,6 +109,8 @@ export interface InvokeContract {
   'online:status': [[], OnlineStatus]
   'window:setMini': [[on: boolean], void]
   'window:isMini': [[], boolean]
+  'tags:read': [[trackIds: number[]], TagFileInfo[]]
+  'tags:write': [[items: TagWriteItem[]], TagWriteResult]
 }
 
 /** Events (main → renderer). */
@@ -261,5 +264,12 @@ export interface ResonanceApi {
     setMini(on: boolean): Promise<void>
     isMini(): Promise<boolean>
     onMini(cb: (mini: boolean) => void): Unsubscribe
+  }
+  /** Edit tags (D175): the one way Resonance changes audio files, and only after the user confirms */
+  tags: {
+    /** what the files hold now (read in the tags worker), with the size/mtime a write must still match */
+    read(trackIds: number[]): Promise<TagFileInfo[]>
+    /** write confirmed changes; written files are scanned again */
+    write(items: TagWriteItem[]): Promise<TagWriteResult>
   }
 }

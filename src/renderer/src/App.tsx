@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect } from 'react'
 import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet } from 'react-router'
 import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { PlaylistDialogs } from './components/playlists/PlaylistDialogs'
+import { TagEditorDialog } from './components/tags/TagEditorDialog'
 import { MiniPlayer } from './components/mini/MiniPlayer'
 import { PlaylistPage } from './pages/PlaylistPage'
 import { Toaster } from './components/common/Toaster'
@@ -232,6 +233,7 @@ function Shell() {
       </AnimatePresence>
       <ShortcutsSheet />
       <PlaylistDialogs />
+      <TagEditorDialog />
       <Toaster />
     </div>
   )

@@ -21,6 +21,7 @@ export class LibraryRepo {
   private foldersStmt
   private countStmt
   private pathStmt
+  private livePathStmt
 
   constructor(private db: DB) {
     this.tracksStmt = db.prepare(`
@@ -70,6 +71,7 @@ export class LibraryRepo {
              (SELECT COUNT(*) FROM tracks t WHERE t.folder_id = f.id AND t.missing = 0) AS trackCount
         FROM folders f WHERE f.enabled = 1 ORDER BY f.path`)
     this.pathStmt = db.prepare('SELECT path FROM tracks WHERE id = ?')
+    this.livePathStmt = db.prepare('SELECT path FROM tracks WHERE id = ? AND missing = 0')
   }
 
   getTracks(cursor: number, limit: number): TracksPage {
@@ -115,6 +117,12 @@ export class LibraryRepo {
 
   trackPath(id: number): string | null {
     const row = this.pathStmt.get(id) as { path: string } | undefined
+    return row?.path ?? null
+  }
+
+  /** The file of a song that is in the library now (not one whose file went missing). */
+  liveTrackPath(id: number): string | null {
+    const row = this.livePathStmt.get(id) as { path: string } | undefined
     return row?.path ?? null
   }
 }

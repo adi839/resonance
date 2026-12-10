@@ -3,7 +3,8 @@ import type { LibraryDelta, ScanProgress } from '@shared/types'
 /** main → scanner worker */
 export type ScanJob =
   | { type: 'scan'; full: boolean }
-  | { type: 'paths'; changed: string[]; removed: string[]; removedDirs: string[] }
+  /** `force`: read `changed` again even if size and mtime look the same (Edit tags just rewrote them) */
+  | { type: 'paths'; changed: string[]; removed: string[]; removedDirs: string[]; force?: boolean }
   /** bring the search index in line after tracks went missing outside a scan (a folder was removed) */
   | { type: 'reindex' }
 

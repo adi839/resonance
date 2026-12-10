@@ -1,4 +1,4 @@
-import { Ban, ChevronRight, Disc3, EyeOff, Folder, Heart, HeartOff, ListEnd, ListMusic, ListPlus, ListX, Mic2, Play, Plus, Radio } from 'lucide-react'
+import { Ban, ChevronRight, Disc3, EyeOff, Folder, Heart, HeartOff, ListEnd, ListMusic, ListPlus, ListX, Mic2, Play, Plus, Radio, Tags } from 'lucide-react'
 import { ContextMenu } from 'radix-ui'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
@@ -10,6 +10,7 @@ import { trackOf, usePlayer } from '../../stores/player'
 import { startRadio } from '../../stores/recs'
 import { toast } from '../../stores/toast'
 import { addToPlaylist, newPlaylistWith, usePlaylists } from '../../stores/playlists'
+import { editAlbumTags, editSongTags } from '../../stores/tagEditor'
 
 /* ───────── building blocks ───────── */
 
@@ -172,6 +173,9 @@ export function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions
       <MenuItem icon={<Folder className="h-4 w-4" />} onSelect={() => void window.resonance.app.showInFolder(trackId)}>
         {t('menu.showInFolder')}
       </MenuItem>
+      <MenuItem icon={<Tags className="h-4 w-4" />} onSelect={() => editSongTags(trackId)}>
+        {t('menu.editTags')}
+      </MenuItem>
       {extra?.(trackId, row)}
     </>
   )
@@ -216,9 +220,24 @@ export function ContextMenuFor({ ctx, children, goTo }: { ctx: () => PlayContext
               </MenuItem>
             </>
           )}
+          <EditAlbumTagsItem ctx={ctx} />
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  )
+}
+
+/** "Edit album tags…" (D178): the shared fields of every song on a library album. */
+function EditAlbumTagsItem({ ctx }: { ctx: () => PlayContext }) {
+  const c = ctx()
+  if (c.type !== 'album' || !/^\d+$/.test(c.id) || !c.trackIds.length) return null
+  return (
+    <>
+      <MenuSeparator />
+      <MenuItem icon={<Tags className="h-4 w-4" />} onSelect={() => editAlbumTags(c.trackIds, c.name)}>
+        {t('menu.editAlbumTags')}
+      </MenuItem>
+    </>
   )
 }
 

@@ -73,7 +73,7 @@ export class Scanner {
       while ((job = this.queue.shift())) {
         try {
           if (job.type === 'scan') await this.fullScan(job.full)
-          else if (job.type === 'paths') await this.applyPaths(job.changed, job.removed, job.removedDirs)
+          else if (job.type === 'paths') await this.applyPaths(job.changed, job.removed, job.removedDirs, job.force)
           else this.reindex()
         } catch (e) {
           this.log('error', `scan job failed: ${e instanceof Error ? e.stack : String(e)}`)
@@ -181,7 +181,7 @@ export class Scanner {
     this.log('info', `scan done in ${Date.now() - startedAt} ms: ${found.length} files, +${result.added} ~${result.updated} -${stillMissing.length} (${ms})`)
   }
 
-  private async applyPaths(changed: string[], removed: string[], removedDirs: string[]): Promise<void> {
+  private async applyPaths(changed: string[], removed: string[], removedDirs: string[], force = false): Promise<void> {
     const startedAt = Date.now()
     const folders = this.enabledFolders()
     const folderFor = (p: string): number | null => {
@@ -220,7 +220,7 @@ export class Scanner {
         if (!st.isFile()) continue
         const e = this.writer.byPath(p)
         const mtimeMs = Math.floor(st.mtimeMs)
-        if (e && !e.missing && e.size === st.size && e.mtime_ms === mtimeMs) continue
+        if (!force && e && !e.missing && e.size === st.size && e.mtime_ms === mtimeMs) continue
         jobs.push({ path: p, size: st.size, mtimeMs, folderId })
       } catch {
         // vanished before we got to it
