@@ -31,7 +31,7 @@ export interface PlayerState {
   unplayable: ReadonlySet<number>
 
   /** play a context; with `startIndex` that track plays first (also when shuffled) */
-  playContext(ctx: PlayContext, startIndex?: number): void
+  playContext(ctx: PlayContext, startIndex?: number, opts?: { shuffle?: boolean }): void
   playTrackIn(ctx: PlayContext, trackId: number): void
   /** play this track right away; the current one goes to history */
   playNow(trackId: number): void
@@ -45,7 +45,13 @@ export interface PlayerState {
   seekBy(deltaMs: number): void
   setVolume(v: number): void
   toggleMute(): void
+  /** off → shuffle → Smart Shuffle (when offered in Settings) → off */
   toggleShuffle(): void
+  setSmart(on: boolean): void
+  addSmart(trackIds: number[]): void
+  removeSmart(uids: number[]): void
+  jumpToSmart(uid: number): void
+  appendAutoplay(trackIds: number[]): void
   cycleRepeat(): void
   setRepeat(mode: RepeatMode): void
   playNext(trackIds: number[]): void
@@ -165,8 +171,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     error: null,
     unplayable: new Set(),
 
-    playContext(ctx, startIndex) {
-      const q = apply({ type: 'playContext', context: ctx, startIndex, seed: randomSeed() }, 'user')
+    playContext(ctx, startIndex, opts) {
+      const q = apply({ type: 'playContext', context: ctx, startIndex, seed: randomSeed(), shuffle: opts?.shuffle }, 'user')
       if (!q.current) set({ error: 'unplayable' })
     },
 
@@ -243,7 +249,31 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     toggleShuffle() {
-      apply({ type: 'setShuffle', on: !get().queue.shuffle, seed: randomSeed() }, null)
+      const q = get().queue
+      const offerSmart = useSettings.getState().settings?.smartShuffle !== false && q.context?.type !== 'radio'
+      if (!q.shuffle) apply({ type: 'setShuffle', on: true, seed: randomSeed() }, null)
+      else if (!q.smart && offerSmart) apply({ type: 'setSmart', on: true }, null)
+      else apply({ type: 'setShuffle', on: false }, null)
+    },
+
+    setSmart(on) {
+      apply({ type: 'setSmart', on, seed: randomSeed() }, null)
+    },
+
+    addSmart(trackIds) {
+      apply({ type: 'addSmart', trackIds }, null)
+    },
+
+    removeSmart(uids) {
+      apply({ type: 'removeSmart', uids }, null)
+    },
+
+    jumpToSmart(uid) {
+      apply({ type: 'jumpToSmart', uid }, 'user')
+    },
+
+    appendAutoplay(trackIds) {
+      apply({ type: 'appendAutoplay', trackIds }, null)
     },
 
     cycleRepeat() {
@@ -403,6 +433,11 @@ window.__resonanceDebug = {
       priority: q.priority.map((x) => x.trackId),
       history: q.history.map((x) => x.trackId),
       shuffle: q.shuffle,
+      smart: q.smart,
+      smartQ: q.smartQ.map((e) => ({ after: e.after, trackId: e.item.trackId })),
+      autoplay: q.autoplay.map((x) => x.trackId),
+      origin: q.current?.origin ?? null,
+      contextType: q.context?.type ?? null,
       repeat: q.repeat,
       ended: q.ended,
       error: s.error,

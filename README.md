@@ -32,13 +32,19 @@ keeps them, so reinstalling picks up where you left off; delete that folder to r
 - **Lyrics**: synced lyrics from `.lrc` files next to your songs, from tags inside the files, or from
   [LRCLIB](https://lrclib.net) (optional). The current line follows the song, word by word when the
   lyrics have word timing; click a line to jump there; fix the timing per song. **Ctrl+L** shows them.
+- **Made for you**: Daily Mixes, On Repeat, Repeat Rewind, Discover in your library, a decade Time Capsule
+  and Fresh in your library, refreshed every day from what you play, like and skip. **Song, artist and
+  album radio** (right-click), **autoplay** that keeps similar music going when an album ends, and
+  **Smart Shuffle** (press shuffle twice) that mixes in songs you might like, marked ✨. Like songs with
+  the heart or **L**; hide songs or artists from recommendations. Resonance listens to your songs in the
+  background (tempo, key, sound) so recommendations match how music feels; all of it runs on your computer.
 
-Coming next: personal recommendations and mixes; playlists and smart playlists; importing playlists from
-Spotify or YouTube Music (song lists only, matched to the files you already have); equalizer and mini-player.
+Coming next: playlists and smart playlists; importing playlists from Spotify or YouTube Music (song lists
+only, matched to the files you already have); equalizer and mini-player.
 
 ## Privacy
 
-Everything stays on your computer. The only online feature so far is the lyrics lookup, which sends a
+Everything stays on your computer, recommendations included. The only online feature so far is the lyrics lookup, which sends a
 song's title, artist, album and length to LRCLIB. Switch it, or all online features, off in
 **Settings → Online features** and Resonance never touches the network. Your audio files are never
 modified.

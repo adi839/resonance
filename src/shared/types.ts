@@ -172,6 +172,61 @@ export interface SearchHit {
 }
 
 /** A song whose stored lyrics match the query (and whose title, artist and album don't). */
+/** Likes and negative signals (M6). */
+export type { MixKind } from './core/recommender/mixes'
+import type { MixKind } from './core/recommender/mixes'
+
+/** A "Made for you" mix as the Home shelf shows it (titles are localised in the renderer from kind/slot). */
+export interface MixSummary {
+  /** 'daily-1' … 'daily-6', 'discover', 'on-repeat', 'repeat-rewind', 'time-capsule', 'recently-added' */
+  key: string
+  kind: MixKind
+  slot: number
+  trackCount: number
+  /** up to four songs from different albums, for the cover collage */
+  coverTrackIds: number[]
+  /** the mix's main artists, for the subtitle */
+  artistIds: number[]
+  /** "Because you listened to …" */
+  because: number[]
+  decade: number | null
+  /** built from the library alone: no listening history yet */
+  coldStart: boolean
+  generatedAt: number
+}
+
+export interface MixDetail extends MixSummary {
+  trackIds: number[]
+  /** never played before */
+  novel: number[]
+  /** [song, the favourite it was found from] */
+  reasons: [number, number][]
+}
+
+export type RadioSeed = { type: 'track' | 'artist' | 'album'; id: number } | { type: 'tracks'; ids: number[] }
+
+export interface RecItem {
+  id: number
+  /** the song this one was found from */
+  reason: number | null
+  novel: boolean
+}
+
+export interface RadioResult {
+  /** what the station opens with: the seed song, or the artist's / album's best-loved song */
+  start: number[]
+  picks: RecItem[]
+}
+
+export interface FeedbackState {
+  /** liked tracks, newest first (`at` = when liked) */
+  liked: { id: number; at: number }[]
+  /** "Hide from recommendations" */
+  hidden: number[]
+  /** "Don't recommend this artist" */
+  blockedArtists: number[]
+}
+
 export interface LyricsSearchHit {
   id: number
   score: number

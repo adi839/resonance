@@ -8,6 +8,7 @@ import { formatDuration, formatRelative } from '../../lib/format'
 import { cn } from '../../lib/util'
 import { usePlayer } from '../../stores/player'
 import { Cover } from '../Cover'
+import { LikeButton } from '../common/LikeButton'
 import { TrackMenuArea } from '../menus/menus'
 import { useScrollContainer, useScrollMargin } from '../layout/ScrollArea'
 import { EqBars } from './EqBars'
@@ -25,6 +26,8 @@ interface TrackListProps {
   sort?: SortState | null
   onSort?: (key: SortKey) => void
   emptyText?: string
+  /** date shown in the "Date added" column (default: added to the library) */
+  dateOf?: (track: TrackRow) => number
 }
 
 type Item = { type: 'track'; track: TrackRow; index: number } | { type: 'disc'; disc: number }
@@ -33,12 +36,12 @@ const ROW = 56
 const DISC_ROW = 48
 
 const COLS = {
-  full: 'grid-cols-[40px_minmax(0,5fr)_minmax(0,3.5fr)_minmax(110px,1.6fr)_64px]',
-  album: 'grid-cols-[40px_minmax(0,1fr)_64px]',
-  compact: 'grid-cols-[40px_minmax(0,5fr)_minmax(0,3fr)_64px]'
+  full: 'grid-cols-[40px_minmax(0,5fr)_minmax(0,3.5fr)_minmax(110px,1.6fr)_32px_56px]',
+  album: 'grid-cols-[40px_minmax(0,1fr)_32px_56px]',
+  compact: 'grid-cols-[40px_minmax(0,5fr)_minmax(0,3fr)_32px_56px]'
 }
 
-export function TrackList({ tracks, context, variant = 'full', sort, onSort, emptyText }: TrackListProps) {
+export function TrackList({ tracks, context, variant = 'full', sort, onSort, emptyText, dateOf }: TrackListProps) {
   const scroller = useScrollContainer()
   const listRef = useRef<HTMLDivElement>(null)
   const margin = useScrollMargin(listRef)
@@ -108,6 +111,7 @@ export function TrackList({ tracks, context, variant = 'full', sort, onSort, emp
                   isCurrent={it.track.id === currentId}
                   isPlaying={isPlaying}
                   onPlay={playTrack}
+                  dateOf={dateOf}
                 />
               )}
             </div>
@@ -149,6 +153,7 @@ function Header({ variant, sort, onSort }: { variant: TrackListProps['variant'];
       <H k="title">{t('columns.title')}</H>
       {v !== 'album' && <H k="album">{t('columns.album')}</H>}
       {v === 'full' && <H k="added">{t('columns.added')}</H>}
+      <div aria-hidden />
       <H k="duration" className="justify-end">
         <Clock3 className="h-3.5 w-3.5" aria-label={t('columns.duration')} />
       </H>
@@ -163,9 +168,10 @@ interface RowProps {
   isCurrent: boolean
   isPlaying: boolean
   onPlay: (trackId: number) => void
+  dateOf?: (track: TrackRow) => number
 }
 
-const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onPlay: playId }: RowProps) {
+const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onPlay: playId, dateOf }: RowProps) {
   const onPlay = (): void => playId(track.id)
   const number = variant === 'album' ? (track.trackNo ?? index + 1) : index + 1
   const primaryArtist = track.artistIds[0]
@@ -236,8 +242,11 @@ const Row = memo(function Row({ track, index, variant, isCurrent, isPlaying, onP
         </div>
       )}
 
-      {variant === 'full' && <div className="truncate text-[13px] text-muted">{formatRelative(track.addedAt)}</div>}
+      {variant === 'full' && <div className="truncate text-[13px] text-muted">{formatRelative(dateOf ? dateOf(track) : track.addedAt)}</div>}
 
+      <div className="flex justify-end">
+        <LikeButton trackId={track.id} size="sm" hoverOnly />
+      </div>
       <div className="text-right text-[13px] text-muted tabular">{formatDuration(track.durationMs)}</div>
     </div>
   )

@@ -1,4 +1,5 @@
-import { ChevronDown, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ChevronDown, Mic2, Pause, Play, Repeat, Repeat1, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ShuffleButton } from '../common/ShuffleButton'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -14,6 +15,7 @@ import { usePlayer } from '../../stores/player'
 import { useUi } from '../../stores/ui'
 import { Cover } from '../Cover'
 import { IconButton, keepFocus, Slider } from '../common/controls'
+import { LikeButton } from '../common/LikeButton'
 import { LyricsView } from '../lyrics/LyricsView'
 import { useVisualizerAllowed, Visualizer } from './Visualizer'
 
@@ -51,11 +53,10 @@ function Controls({ compact = false, className }: { compact?: boolean; className
   const isPlaying = usePlayer((s) => s.isPlaying)
   const hasTrack = usePlayer((s) => s.currentId != null)
   const durationMs = usePlayer((s) => s.durationMs)
-  const shuffle = usePlayer((s) => s.queue.shuffle)
   const repeat = usePlayer((s) => s.queue.repeat)
   const volume = usePlayer((s) => s.volume)
   const muted = usePlayer((s) => s.muted)
-  const { toggle, next, prev, seek, toggleShuffle, cycleRepeat, setVolume, toggleMute } = usePlayer.getState()
+  const { toggle, next, prev, seek, cycleRepeat, setVolume, toggleMute } = usePlayer.getState()
   const pos = usePosition()
   const [drag, setDrag] = useState<number | null>(null)
   const shown = drag ?? pos
@@ -83,9 +84,7 @@ function Controls({ compact = false, className }: { compact?: boolean; className
         <span className="w-11">{formatDuration(durationMs)}</span>
       </div>
       <div className={cn('mt-4 flex items-center justify-center', compact ? 'gap-3' : 'gap-5')}>
-        <IconButton label={shuffle ? t('player.shuffleOn') : t('player.shuffleOff')} active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle} className="text-fg/75">
-          <Shuffle className="h-5 w-5" />
-        </IconButton>
+        <ShuffleButton className="text-fg/75" iconClassName="h-5 w-5" />
         <IconButton label={t('player.previous')} size="lg" disabled={!hasTrack} onClick={prev} className="text-fg/90">
           <SkipBack className="h-6 w-6" fill="currentColor" />
         </IconButton>
@@ -127,7 +126,10 @@ function Controls({ compact = false, className }: { compact?: boolean; className
 function TrackTitle({ track, album, go, small = false }: { track: TrackRow; album: AlbumRow | undefined; go: (to: string) => void; small?: boolean }) {
   return (
     <motion.div key={track.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: EASE }} className="w-full min-w-0">
-      <h2 className={cn('line-clamp-2 font-black leading-[1.04] tracking-[-0.035em]', small ? 'text-[clamp(20px,2.3vw,34px)]' : 'text-[clamp(28px,4.2vw,56px)]')}>{track.title}</h2>
+      <div className="flex items-start gap-2 max-[899px]:justify-center">
+        <h2 className={cn('line-clamp-2 min-w-0 font-black leading-[1.04] tracking-[-0.035em]', small ? 'text-[clamp(20px,2.3vw,34px)]' : 'text-[clamp(28px,4.2vw,56px)]')}>{track.title}</h2>
+        <LikeButton trackId={track.id} size={small ? 'md' : 'lg'} className={small ? 'mt-0.5' : 'mt-1.5'} />
+      </div>
       <div className={cn('truncate text-fg/85', small ? 'mt-1.5 text-base' : 'mt-3 text-lg')}>
         {track.artistIds[0] != null ? (
           <button type="button" className="hover:underline" onClick={() => go(`/artist/${track.artistIds[0]}`)}>

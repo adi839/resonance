@@ -12,11 +12,14 @@ import { TopBar } from './components/layout/TopBar'
 import { AlbumPage } from './pages/AlbumPage'
 import { ArtistPage } from './pages/ArtistPage'
 import { GenrePage } from './pages/GenrePage'
+import { LikedPage } from './pages/LikedPage'
+import { MixPage } from './pages/MixPage'
 import { HomePage } from './pages/HomePage'
 import { LibraryPage } from './pages/LibraryPage'
 import { SearchPage } from './pages/SearchPage'
 import { useDynamicColor } from './lib/dynamicColor'
 import { useThemeMode } from './lib/theme'
+import { toggleLike } from './stores/feedback'
 import { toggleNowPlayingLyrics } from './stores/lyrics'
 import { usePlayer } from './stores/player'
 import { useSettings } from './stores/settings'
@@ -75,6 +78,13 @@ function useShortcuts(): void {
       if (plain && e.key.toLowerCase() === 'f' && !e.shiftKey) {
         e.preventDefault()
         ui.setNowPlaying(!ui.nowPlaying)
+        return
+      }
+      // L likes the playing song (brief; D56)
+      if (plain && !e.shiftKey && e.code === 'KeyL') {
+        e.preventDefault()
+        const id = usePlayer.getState().currentId
+        if (id != null) toggleLike(id)
         return
       }
       // Ctrl+L: plain L is "like" (brief; D56)
@@ -206,6 +216,8 @@ const router = createHashRouter([
       { path: '/album/:id', element: <AlbumPage /> },
       { path: '/artist/:id', element: <ArtistPage /> },
       { path: '/genre/:id', element: <GenrePage /> },
+      { path: '/liked', element: <LikedPage /> },
+      { path: '/mix/:key', element: <MixPage /> },
       { path: '/stats', element: <StatsPage /> },
       { path: '/settings', element: <SettingsPage /> },
       { path: '*', element: <HomePage /> }

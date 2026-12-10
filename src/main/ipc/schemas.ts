@@ -8,7 +8,7 @@ const contextType = z.enum(['album', 'artist', 'genre', 'folder', 'playlist', 'l
 const queueItem = z.object({
   uid: id,
   trackId: id,
-  origin: z.enum(['context', 'priority', 'autoplay']),
+  origin: z.enum(['context', 'priority', 'autoplay', 'smart']),
   index: id.optional(),
   ctx: z.string().max(600).optional()
 })
@@ -25,6 +25,9 @@ export const queueStateSchema = z.object({
   current: queueItem.nullable(),
   history: z.array(queueItem).max(1_000),
   shuffle: z.boolean(),
+  // added in M6: queues saved by older versions have neither
+  smart: z.boolean().default(false),
+  smartQ: z.array(z.object({ after: int.min(-1), item: queueItem })).max(20_000).default([]),
   repeat: z.enum(['off', 'all', 'one']),
   seed: int.min(0),
   pass: int.min(0),

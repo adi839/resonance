@@ -8,7 +8,10 @@ import { AlbumCard, albumContext, ArtistCard, Shelf } from '../components/cards/
 import { Cover } from '../components/Cover'
 import { useHero } from '../components/layout/ScrollArea'
 import { EqBars } from '../components/tracks/EqBars'
+import { MixCard } from '../components/mixes/MixCard'
+import { useFeedback } from '../stores/feedback'
 import { useLibrary } from '../stores/library'
+import { useMixes } from '../stores/recs'
 import { usePlayer } from '../stores/player'
 import { useHistoryChanged } from '../lib/stats'
 import { EmptyState, GridSkeleton } from './common'
@@ -127,6 +130,13 @@ export function HomePage() {
   const quick = useMemo(() => dailyPick(albums, 8), [albums])
   const topArtists = useMemo(() => [...artists].sort((a, b) => b.trackCount - a.trackCount).slice(0, 16), [artists])
   const played = useRecentlyPlayed()
+  const mixes = useMixes((s) => s.mixes)
+  const trackCount = useLibrary((s) => s.tracks.length)
+  const feedback = useFeedback((s) => s.hidden.size + s.blockedArtists.size * 1000 + s.liked.size * 1_000_000)
+  // the worker keeps the day's mixes; asking again is cheap and picks up library or feedback changes
+  useEffect(() => {
+    if (status === 'ready' && trackCount > 0) void useMixes.getState().load()
+  }, [status, trackCount, feedback])
   useHero('#46327f', 340)
 
   return (
@@ -152,6 +162,11 @@ export function HomePage() {
               <QuickTile key={a.id} album={a} />
             ))}
           </div>
+          {mixes && mixes.length > 0 && (
+            <div data-testid="made-for-you">
+              <Shelf title={t('mixes.madeForYou')} items={mixes} getKey={(m) => m.key} render={(m) => <MixCard mix={m} />} minWidth={190} />
+            </div>
+          )}
           <Shelf
             title={t('library.recentlyPlayed')}
             items={played}

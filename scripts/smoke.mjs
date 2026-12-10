@@ -82,7 +82,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? [] : [root],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -294,6 +294,8 @@ const store = (fn, ...args) => win.evaluate(([f, a]) => new Function('s', 'args'
 const desktop = () => app.evaluate(() => globalThis.__resonance.desktop.debug())
 const glass = album('Glass Gardens')
 const glassTracks = lib.tracks.filter((t) => t.album === 'Glass Gardens').sort((a, b) => (a.discNo - b.discNo) || (a.trackNo - b.trackNo))
+// autoplay has its own checks (3g); until then a queue ends where it ends
+await win.evaluate(() => window.resonance.settings.set({ autoplay: false }))
 
 // double-click a row → that track plays in album order
 await go(win, `#/album/${glass.id}`)
@@ -307,7 +309,13 @@ await sleep(200)
 let p1 = await P()
 const curIdx = glassTracks.findIndex((t) => t.id === p1.currentId)
 check('shuffle on keeps the current track first', p1.shuffle && p1.currentId === glassTracks[1].id && p1.order[0] === curIdx && p1.cursor === 0 && new Set(p1.order).size === glassTracks.length, { order: p1.order, cursor: p1.cursor })
-await win.getByRole('button', { name: 'Disable shuffle' }).click()
+// the second press is Smart Shuffle, the third turns shuffle off
+await win.getByRole('button', { name: 'Enable Smart Shuffle' }).click()
+await sleep(200)
+p1 = await P()
+const smartState = await win.locator('footer [data-testid="shuffle-button"]').getAttribute('data-state')
+check('the second press turns on Smart Shuffle (shuffle stays on, ✨ on the button)', p1.shuffle && p1.smart && smartState === 'smart', { shuffle: p1.shuffle, smart: p1.smart, smartState })
+await win.getByRole('button', { name: 'Disable Smart Shuffle' }).click()
 await sleep(200)
 p1 = await P()
 check('shuffle off returns to album order from the current track', !p1.shuffle && p1.order.join() === '0,1,2,3' && p1.cursor === 1 && p1.currentId === glassTracks[1].id, { order: p1.order, cursor: p1.cursor })
@@ -391,11 +399,14 @@ const posA = (await P()).positionMs
 await win.locator('body').press('ArrowRight')
 await sleep(300)
 const posB = (await P()).positionMs
-await win.keyboard.press('Control+s')
-await sleep(150)
-const shufKey = (await P()).shuffle
-await win.keyboard.press('Control+s')
-check('→ seeks 5 s forward, Ctrl+S toggles shuffle', posB - posA > 4000 && posB - posA < 6500 && shufKey === true, { delta: Math.round(posB - posA), shufKey })
+const shufKeys = []
+for (let i = 0; i < 3; i++) {
+  await win.keyboard.press('Control+s')
+  await sleep(150)
+  const p = await P()
+  shufKeys.push(p.smart ? 'smart' : p.shuffle ? 'on' : 'off')
+}
+check('→ seeks 5 s forward, Ctrl+S cycles shuffle → Smart Shuffle → off', posB - posA > 4000 && posB - posA < 6500 && shufKeys.join() === 'on,smart,off', { delta: Math.round(posB - posA), shufKeys })
 
 // gapless: the next track is pre-loaded on the standby deck and takes over without a load
 await go(win, `#/album/${neon.id}`)
@@ -841,6 +852,152 @@ await shot(win, '36-settings-online')
 await win.evaluate((p) => window.resonance.settings.set({ ui: { rightPanel: p } }), panelBefore)
 await sleep(300)
 
+/* ───────── 3e. M6: likes, Liked Songs, hide ───────── */
+const fbState = () => win.evaluate(() => window.resonance.feedback.state())
+await go(win, `#/album/${neon.id}`)
+const likeRow = win.locator(`[role="row"][data-track-id="${neonTracks[1].id}"]`)
+await likeRow.hover()
+await likeRow.getByTestId('like-button').click()
+const likedOne = await until(async () => ((await fbState()).liked.some((l) => l.id === neonTracks[1].id) ? true : null), 3000)
+const likeToast = await win.getByText('Added to Liked Songs').isVisible().catch(() => false)
+check('the heart in a song row likes it (saved in main, toast shown)', !!likedOne && likeToast, { likedOne, likeToast })
+await sleep(150)
+await likeRow.hover()
+await shot(win, '40-like-row')
+
+await playOnly(neonTracks[2].id)
+await win.locator('body').click({ position: { x: 700, y: 300 } }).catch(() => {})
+await win.keyboard.press('l')
+const likedByKey = await until(async () => ((await fbState()).liked.some((l) => l.id === neonTracks[2].id) ? true : null), 3000)
+const barHeart = await win.locator('footer [data-testid="like-button"]').getAttribute('aria-pressed').catch(() => null)
+check('L likes the playing song; the player-bar heart shows it', !!likedByKey && barHeart === 'true', { likedByKey, barHeart })
+
+const sideCount = await win.getByTestId('sidebar-liked').textContent()
+await win.getByTestId('sidebar-liked').click()
+await win.getByTestId('liked-page').waitFor({ timeout: 3000 }).catch(() => {})
+await sleep(400)
+const likedRows = await win.locator('[data-testid="liked-page"] [role="row"][data-track-id]').evaluateAll((rows) => rows.map((r) => Number(r.getAttribute('data-track-id'))))
+check('Liked Songs lists liked songs, newest first; the sidebar shows the count', likedRows.join() === [neonTracks[2].id, neonTracks[1].id].join() && /2 songs/.test(sideCount ?? ''), { likedRows, sideCount })
+await shot(win, '41-liked-songs')
+await win.getByRole('button', { name: 'Play Liked Songs' }).click()
+const likedCtx = await until(async () => { const p = await P(); return p.isPlaying && (await store((s) => s.context?.type)) === 'liked' ? true : null }, 3000)
+check('Liked Songs plays as its own context', !!likedCtx)
+
+const rowInLiked = win.locator(`[data-testid="liked-page"] [role="row"][data-track-id="${neonTracks[1].id}"]`)
+await rowInLiked.click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Hide from recommendations' }).click()
+const hiddenOne = await until(async () => ((await fbState()).hidden.includes(neonTracks[1].id) ? true : null), 3000)
+await rowInLiked.click({ button: 'right' })
+const unhideShown = await win.getByRole('menuitem', { name: 'Show in recommendations' }).isVisible().catch(() => false)
+await win.keyboard.press('Escape')
+check('the song menu hides a song from recommendations, and offers to show it again', !!hiddenOne && unhideShown, { hiddenOne, unhideShown })
+await store((s) => s.pause())
+
+/* ───────── 3f. M6: background audio analysis ───────── */
+const fStatus = () => win.evaluate(() => window.resonance.features.status())
+const analysisDone = await until(async () => {
+  const st = await fStatus()
+  return st.total > 0 && (st.analyzed + st.failed >= st.total || st.paused === 'battery') ? st : null
+}, 90000, 500)
+const fRows = await mainDb("SELECT COUNT(*) AS n, SUM(error IS NULL) AS ok, SUM(key IS NOT NULL) AS keyed, MIN(spectral_centroid) AS cmin, MAX(spectral_centroid) AS cmax, SUM(length(vector) = 88) AS vectors FROM audio_features")
+const fr = fRows[0]
+const onBattery = analysisDone?.paused === 'battery'
+check('background analysis covers the library (key, timbre, vector per song)', !!analysisDone && (onBattery || (analysisDone.analyzed >= analysisDone.total - 1 && fr.ok >= analysisDone.total - 1 && fr.keyed >= fr.ok - 1 && fr.vectors === fr.ok && fr.cmax > fr.cmin)), { analysisDone, fr })
+const windowsAfter = await until(async () => {
+  const w = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((x) => ({ visible: x.isVisible(), title: x.getTitle() })))
+  return w.length === 1 ? w : null
+}, 10000, 500)
+check('the hidden analysis window never shows and closes when done', !!windowsAfter && windowsAfter[0].title !== 'Resonance analysis', windowsAfter)
+const fDetail = await mainDb("SELECT t.title, f.bpm, f.key, f.scale, round(f.spectral_centroid) AS centroid, round(f.loudness_lufs, 1) AS loud FROM audio_features f JOIN tracks t ON t.id = f.track_id WHERE f.error IS NULL ORDER BY t.title LIMIT 4")
+console.log('  analysed sample:', JSON.stringify(fDetail))
+
+/* ───────── 3g. M6: Made for you, radio, autoplay, Smart Shuffle ───────── */
+const mixesNow = await until(async () => {
+  const m = await win.evaluate(() => window.resonance.recs.home()).catch(() => [])
+  return m.length ? m : null
+}, 20000, 500)
+report.data.mixes = mixesNow?.map((m) => `${m.key}: ${m.trackCount}${m.coldStart ? ' (cold start)' : ''}`)
+check('the recommender makes mixes from the library and listening history', !!mixesNow && mixesNow[0].key === 'daily-1' && mixesNow.every((m) => m.trackCount >= 5), report.data.mixes)
+const mixRowsDb = await mainDb('SELECT (SELECT COUNT(*) FROM mixes) AS mixes, (SELECT COUNT(*) FROM mix_tracks) AS tracks')
+check('mixes are kept in the database for the day', mixRowsDb[0].mixes === mixesNow?.length && mixRowsDb[0].tracks === mixesNow?.reduce((n, m) => n + m.trackCount, 0), mixRowsDb[0])
+const hiddenId = neonTracks[1].id
+const inMixes = await win.evaluate(async (keys) => (await Promise.all(keys.map((k) => window.resonance.recs.mix(k)))).flatMap((d) => d?.trackIds ?? []), mixesNow?.map((m) => m.key) ?? [])
+check('a song hidden from recommendations is in no mix', inMixes.length > 0 && !inMixes.includes(hiddenId), { hiddenId, total: inMixes.length })
+
+await go(win, '#/')
+await win.getByTestId('made-for-you').waitFor({ timeout: 8000 }).catch(() => {})
+await sleep(600)
+const mixCards = await win.locator('[data-testid="mix-card"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mix')))
+check('Home shows a "Made for you" shelf', mixCards.length > 0 && mixCards.join() === (mixesNow ?? []).slice(0, mixCards.length).map((m) => m.key).join(), mixCards)
+await shot(win, '42-home-mixes')
+
+await win.locator('[data-testid="mix-card"]').first().click()
+await win.getByTestId('mix-page').waitFor({ timeout: 5000 }).catch(() => {})
+await sleep(600)
+const mixTitle = (await win.locator('[data-testid="mix-page"] h1').textContent().catch(() => '')) ?? ''
+const mixRows = await win.locator('[data-testid="mix-page"] [role="row"][data-track-id]').count()
+check('a mix opens on its own page (title, songs, why it was made)', mixTitle === 'Daily Mix 1' && mixRows >= Math.min(8, mixesNow?.[0].trackCount ?? 0), { mixTitle, mixRows })
+await win.getByRole('button', { name: `Play ${mixTitle}`, exact: true }).click()
+const mixPlaying = await until(async () => { const p = await P(); return p.isPlaying && p.contextType === 'mix' ? p : null }, 4000)
+check('a mix plays as its own context', !!mixPlaying, { contextType: (await P()).contextType })
+await shot(win, '43-mix-page')
+
+// song radio from the song menu: starts with that song, then similar ones, in order
+await go(win, `#/album/${neon.id}`)
+await win.locator(`[role="row"][data-track-id="${neonTracks[0].id}"]`).click({ button: 'right' })
+await win.getByRole('menuitem', { name: 'Go to song radio' }).click()
+const radioP = await until(async () => { const p = await P(); return p.contextType === 'radio' && p.currentId === neonTracks[0].id && p.isPlaying ? p : null }, 6000)
+const radioCtx = await store((s) => s.context && { id: s.context.id, name: s.context.name, n: s.context.trackIds.length, ids: s.context.trackIds })
+const radioToast = await win.getByText(`Playing ${neonTracks[0].title} Radio`).first().isVisible().catch(() => false)
+check('"Go to song radio" plays a station from that song, in order', !!radioP && !radioP.shuffle && radioCtx?.id === `track:${neonTracks[0].id}` && radioCtx.n >= 3 && !radioCtx.ids.includes(hiddenId) && radioToast, { radioCtx, radioToast })
+
+// autoplay: as an album ends, similar songs are lined up after it
+await win.evaluate(() => window.resonance.settings.set({ autoplay: true }))
+await store((s) => s.clearQueue()) // songs queued by hand play before autoplay is needed
+await go(win, `#/album/${glass.id}`)
+await win.locator(`[role="row"][data-track-id="${glassTracks[glassTracks.length - 1].id}"]`).dblclick()
+const auto = await until(async () => { const p = await P(); return p.contextType === 'album' && p.autoplay.length ? p : null }, 8000)
+check('autoplay lines up similar songs when the album is about to end', !!auto && auto.autoplay.every((id) => !glassTracks.some((t) => t.id === id) && id !== hiddenId), auto?.autoplay)
+if (!(await win.locator('aside[aria-label="Queue"]').isVisible().catch(() => false))) await win.getByRole('button', { name: 'Queue', exact: true }).click()
+await win.locator('aside[aria-label="Queue"]').getByText('Autoplay: similar songs').waitFor({ timeout: 4000 }).catch(() => {})
+const autoText = await win.locator('aside[aria-label="Queue"]').innerText().catch(() => '')
+check('the queue panel lists the autoplay songs', autoText.includes('Autoplay: similar songs'), autoText.slice(0, 240))
+
+// Smart Shuffle on a 12-song context: picks from outside it, marked ✨ in the queue and the player bar
+const smartSet = lib.tracks.filter((t) => t.playable).slice(0, 12).map((t) => t.id)
+await store((s, [ids]) => s.playContext({ type: 'album', id: 'smart-test', name: 'Smart test', trackIds: ids }, 0), smartSet)
+await until(async () => (await P()).isPlaying, 4000)
+const shuffleBtn = win.locator('footer [data-testid="shuffle-button"]')
+await shuffleBtn.click()
+await shuffleBtn.click()
+const smartOn = await until(async () => { const p = await P(); return p.smart && p.smartQ.length ? p : null }, 8000)
+check('Smart Shuffle adds songs from outside the context (never hidden ones)', !!smartOn && smartOn.smartQ.every((e) => !smartSet.includes(e.trackId) && e.trackId !== hiddenId), smartOn?.smartQ)
+await sleep(400)
+const sparkles = await win.locator('aside[aria-label="Queue"] [data-testid="smart-pick"]').count()
+check('the queue panel marks the Smart Shuffle picks', sparkles >= 1, sparkles)
+await shot(win, '44-smart-shuffle')
+const pickUid = await store((s) => s.queue.smartQ[0]?.item.uid)
+await store((s, [u]) => s.jumpToSmart(u), pickUid)
+await sleep(400)
+const onPick = await P()
+const badge = await win.locator('footer [data-testid="smart-pick-badge"]').isVisible().catch(() => false)
+check('a pick plays as a Smart Shuffle song, marked in the player bar', onPick.origin === 'smart' && badge, { origin: onPick.origin, badge })
+await shuffleBtn.click()
+await sleep(300)
+const offAgain = await P()
+check('the third press ends shuffle and drops the picks', !offAgain.shuffle && !offAgain.smart && offAgain.smartQ.length === 0, { shuffle: offAgain.shuffle, smart: offAgain.smart, n: offAgain.smartQ.length })
+await win.getByRole('button', { name: 'Hide queue', exact: true }).click().catch(() => {})
+
+// Settings: the Recommendations section, with live analysis progress
+await go(win, '#/settings')
+const recsSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Recommendations', exact: true }) })
+await recsSection.getByTestId('analysis-status').waitFor({ timeout: 5000 }).catch(() => {})
+const recsText = await recsSection.innerText().catch(() => '')
+check('Settings has a Recommendations section (autoplay, Smart Shuffle, analysis progress)', recsText.includes('Autoplay') && recsText.includes('Offer Smart Shuffle') && /songs analysed/.test(recsText), recsText.slice(0, 300))
+await recsSection.scrollIntoViewIfNeeded().catch(() => {})
+await recsSection.screenshot({ path: join(outDir, '45-settings-recs.png') }).catch(() => {})
+await store((s) => s.pause())
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
@@ -872,6 +1029,8 @@ await Promise.race([closed, sleep(10000)])
   const r = await P2()
   check('restores the current track, paused', r.currentId === savedState.currentId && !r.isPlaying, { saved: savedState.currentId, restored: r.currentId, playing: r.isPlaying })
   check('restores the position', Math.abs(r.positionMs - savedState.positionMs) < 1500, { saved: Math.round(savedState.positionMs), restored: Math.round(r.positionMs) })
+  const fb2 = await win2.evaluate(() => window.resonance.feedback.state())
+  check('likes and hidden songs survive a restart', fb2.liked.length === 2 && fb2.hidden.length === 1, fb2)
   check('restores the queue, shuffle order and settings', r.shuffle && r.order.join() === savedState.order.join() && r.cursor === savedState.cursor && r.priority.join() === savedState.priority.join() && r.history.length === savedState.history.length, { order: [savedState.order, r.order], priority: [savedState.priority, r.priority] })
   void restored
   await shot(win2, '15-restored')

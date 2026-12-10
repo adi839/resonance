@@ -55,7 +55,8 @@ const QueueRow = memo(function QueueRow({
   playing,
   onPlay,
   onRemove,
-  muted
+  muted,
+  smart
 }: {
   trackId: number
   current?: boolean
@@ -63,6 +64,8 @@ const QueueRow = memo(function QueueRow({
   onPlay?: () => void
   onRemove?: () => void
   muted?: boolean
+  /** a Smart Shuffle pick: marked with a sparkle */
+  smart?: boolean
 }) {
   const track = useLibrary((s) => s.trackById.get(trackId))
   if (!track) return null
@@ -91,6 +94,11 @@ const QueueRow = memo(function QueueRow({
         <div className={cn('flex items-center gap-2 truncate text-sm font-medium', current ? 'text-accent' : 'text-fg')}>
           {current && <EqBars playing={!!playing} className="shrink-0" />}
           <span className="truncate">{track.title}</span>
+          {smart && (
+            <span title={t('queue.smartPick')} className="shrink-0 text-accent" data-testid="smart-pick">
+              <Sparkles className="h-3.5 w-3.5" fill="currentColor" strokeWidth={1.5} />
+            </span>
+          )}
         </div>
         <div className="truncate text-[13px] text-muted">
           {track.artistIds[0] != null ? (
@@ -171,6 +179,8 @@ function QueueTab() {
       extra={(_trackId, row) => {
         const uid = row.dataset.uid
         const pos = row.dataset.pos
+        const smartUid = row.dataset.smartUid
+        if (smartUid) return <RemoveFromQueueItem onSelect={() => p.removeSmart([Number(smartUid)])} />
         if (uid) return <RemoveFromQueueItem onSelect={() => p.removePriority([Number(uid)])} />
         if (pos) return <RemoveFromQueueItem onSelect={() => p.removeUpcoming([Number(pos)])} />
         return null
@@ -179,7 +189,7 @@ function QueueTab() {
       {queue.current && (
         <Section title={t('queue.nowPlaying')}>
           <div data-track-id={queue.current.trackId}>
-            <QueueRow trackId={queue.current.trackId} current playing={isPlaying} />
+            <QueueRow trackId={queue.current.trackId} current playing={isPlaying} smart={queue.current.origin === 'smart'} />
           </div>
         </Section>
       )}
@@ -203,11 +213,17 @@ function QueueTab() {
 
       {queue.context && up.context.length > 0 && (
         <Section title={t('queue.nextFrom', { name: queue.context.name })}>
-          {up.context.map((c) => (
-            <div key={`${c.position}:${c.trackId}`} data-track-id={c.trackId} data-pos={c.position}>
-              <QueueRow trackId={c.trackId} onPlay={() => p.jumpToContext(c.position)} onRemove={() => p.removeUpcoming([c.position])} />
-            </div>
-          ))}
+          {up.context.map((c) =>
+            c.smartUid != null ? (
+              <div key={`s${c.smartUid}`} data-track-id={c.trackId} data-smart-uid={c.smartUid}>
+                <QueueRow trackId={c.trackId} smart onPlay={() => p.jumpToSmart(c.smartUid!)} onRemove={() => p.removeSmart([c.smartUid!])} />
+              </div>
+            ) : (
+              <div key={`${c.position}:${c.trackId}`} data-track-id={c.trackId} data-pos={c.position}>
+                <QueueRow trackId={c.trackId} onPlay={() => p.jumpToContext(c.position)} onRemove={() => p.removeUpcoming([c.position])} />
+              </div>
+            )
+          )}
           {up.contextRemaining > up.context.length && (
             <button
               type="button"

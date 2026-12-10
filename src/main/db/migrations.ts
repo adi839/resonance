@@ -211,5 +211,18 @@ CREATE INDEX play_events_counted ON play_events(counted, track_id, started_at);
     sql: `
 CREATE VIRTUAL TABLE lyrics_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
 `
+  },
+  {
+    version: 5,
+    name: 'stale audio features',
+    // A file replaced in place (new size or modification time) may be different audio: its analysis is
+    // dropped so the background analysis does it again (D148). A move keeps both, and the analysis.
+    sql: `
+CREATE TRIGGER audio_features_stale AFTER UPDATE OF size, mtime_ms ON tracks
+WHEN OLD.size IS NOT NEW.size OR OLD.mtime_ms IS NOT NEW.mtime_ms
+BEGIN
+  DELETE FROM audio_features WHERE track_id = NEW.id;
+END;
+`
   }
 ]

@@ -90,7 +90,13 @@ function armedFrom(q: QueueState): Armed | null {
   if (!cur) return null
   const ctx = q.context
   if (cur.origin === 'priority') return { trackId: cur.trackId, contextType: 'queue', contextId: null, source: 'user' }
-  if (cur.origin === 'autoplay') return { trackId: cur.trackId, contextType: 'radio', contextId: null, source: 'autoplay' }
+  if (cur.origin === 'smart') return { trackId: cur.trackId, contextType: ctx?.type ?? null, contextId: ctx?.id ?? null, source: 'smart_shuffle' }
+  // a station keeps going on recommendations: those plays are the radio's
+  if (cur.origin === 'autoplay') {
+    return ctx?.type === 'radio'
+      ? { trackId: cur.trackId, contextType: 'radio', contextId: ctx.id, source: 'radio' }
+      : { trackId: cur.trackId, contextType: 'radio', contextId: null, source: 'autoplay' }
+  }
   const source: PlaySource = ctx?.type === 'mix' ? 'mix' : ctx?.type === 'radio' ? 'radio' : 'user'
   return { trackId: cur.trackId, contextType: ctx?.type ?? null, contextId: ctx?.id ?? null, source }
 }

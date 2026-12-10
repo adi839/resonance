@@ -274,3 +274,112 @@ describe('queue: peekNext', () => {
     expect(peekNext(s, E)?.trackId).toBe(1)
   })
 })
+
+describe('queue: Smart Shuffle', () => {
+  const ctx = album(Array.from({ length: 20 }, (_, i) => i + 1))
+  const smartOn = (): QueueState =>
+    run(emptyQueue(7), [
+      { type: 'playContext', context: ctx, startIndex: 0, shuffle: true, seed: 42 },
+      { type: 'setSmart', on: true },
+      { type: 'addSmart', trackIds: [90, 91, 92, 93, 94, 95, 96, 97, 98, 99] }
+    ])
+
+  it('needs shuffle: turning it on shuffles, turning shuffle off ends it', () => {
+    let s = run(emptyQueue(), [{ type: 'playContext', context: ctx }, { type: 'setSmart', on: true }])
+    expect(s.shuffle && s.smart).toBe(true)
+    s = run(s, [{ type: 'addSmart', trackIds: [90] }, { type: 'setShuffle', on: false }])
+    expect(s.smart).toBe(false)
+    expect(s.smartQ).toEqual([])
+    // picks are refused while smart is off
+    expect(run(s, [{ type: 'addSmart', trackIds: [91] }]).smartQ).toEqual([])
+  })
+
+  it('stays on for the next shuffled context, ends when a context plays in order (a station)', () => {
+    const next = album([50, 51, 52, 53, 54, 55])
+    const kept = run(smartOn(), [{ type: 'playContext', context: next }])
+    expect(kept.shuffle && kept.smart).toBe(true)
+    expect(kept.smartQ).toEqual([])
+    const station = run(smartOn(), [{ type: 'playContext', context: next, shuffle: false }])
+    expect(station.shuffle || station.smart).toBe(false)
+  })
+
+  it('plays a pick after every 3–4 context songs, each once, then the context goes on', () => {
+    let s = smartOn()
+    const played: { id: number; origin: string }[] = [{ id: cur(s)!, origin: s.current!.origin }]
+    for (let i = 0; i < 40 && !s.ended; i++) {
+      s = reduce(s, { type: 'next', auto: true }, E)
+      if (!s.ended) played.push({ id: cur(s)!, origin: s.current!.origin })
+    }
+    const ctxPlayed = played.filter((p) => p.origin === 'context').map((p) => p.id)
+    expect([...ctxPlayed].sort((a, b) => a - b)).toEqual(ctx.trackIds)
+    const smartIdx = played.map((p, i) => (p.origin === 'smart' ? i : -1)).filter((i) => i >= 0)
+    expect(smartIdx.length).toBeGreaterThanOrEqual(4)
+    const picks = smartIdx.map((i) => played[i].id)
+    expect(new Set(picks).size).toBe(picks.length)
+    // gaps of 3 or 4 context songs between picks
+    let prev = -1
+    for (const i of smartIdx) {
+      const between = played.slice(prev + 1, i).filter((p) => p.origin === 'context').length
+      expect(between === 3 || between === 4).toBe(true)
+      prev = i
+    }
+  })
+
+  it('shows picks in their places in the upcoming list, and peekNext agrees', () => {
+    const s = smartOn()
+    const up = upcoming(s)
+    const firstPick = up.context.findIndex((c) => c.smartUid != null)
+    expect(firstPick === 3 || firstPick === 4).toBe(true) // the current song + 3 or 4 context songs before it... minus the current
+    let st = s
+    for (let i = 0; i < up.context.length; i++) {
+      const peek = peekNext(st, E)
+      st = reduce(st, { type: 'next', auto: true }, E)
+      expect(peek?.trackId).toBe(up.context[i].trackId)
+      expect(cur(st)).toBe(up.context[i].trackId)
+    }
+  })
+
+  it('prev from a pick returns to the song before it, and next plays the pick again', () => {
+    let s = smartOn()
+    while (s.current!.origin !== 'smart') s = reduce(s, { type: 'next', auto: true }, E)
+    const pick = cur(s)
+    const before = s.history[s.history.length - 1].trackId
+    s = reduce(s, { type: 'prev', positionMs: 0 }, E)
+    expect(cur(s)).toBe(before)
+    s = reduce(s, { type: 'next', auto: true }, E)
+    expect(cur(s)).toBe(pick)
+  })
+
+  it('removing upcoming songs keeps picks in place; jumping skips earlier picks; picks can be removed or played', () => {
+    let s = smartOn()
+    const up = upcoming(s).context
+    const firstPick = up.find((c) => c.smartUid != null)!
+    const ctxBefore = up.filter((c) => c.smartUid == null && c.position < firstPick.position + 1).map((c) => c.position)
+    s = reduce(s, { type: 'removeUpcoming', positions: [ctxBefore[0]] }, E)
+    const up2 = upcoming(s).context
+    const idx2 = up2.findIndex((c) => c.smartUid === firstPick.smartUid)
+    expect(idx2).toBe(up.findIndex((c) => c.smartUid === firstPick.smartUid) - 1)
+
+    const jumpTo = up2.filter((c) => c.smartUid == null)[5].position
+    const j = reduce(s, { type: 'jumpToContext', position: jumpTo }, E)
+    expect(j.smartQ.every((e) => e.after >= jumpTo)).toBe(true)
+
+    const removed = reduce(s, { type: 'removeSmart', uids: [firstPick.smartUid!] }, E)
+    expect(upcoming(removed).context.some((c) => c.smartUid === firstPick.smartUid)).toBe(false)
+
+    const second = up2.filter((c) => c.smartUid != null)[1]
+    const played = reduce(s, { type: 'jumpToSmart', uid: second.smartUid! }, E)
+    expect(cur(played)).toBe(second.trackId)
+    expect(played.current!.origin).toBe('smart')
+    expect(played.smartQ.some((e) => e.item.uid === firstPick.smartUid)).toBe(false)
+  })
+
+  it('never adds songs from the context or twice; repeat-all drops old picks', () => {
+    let s = smartOn()
+    const before = s.smartQ.length
+    s = reduce(s, { type: 'addSmart', trackIds: [1, 2, 90] }, E)
+    expect(s.smartQ.length).toBe(before)
+    s = run(s, [{ type: 'setRepeat', mode: 'all' }, ...N(40)])
+    expect(s.smartQ.length).toBeLessThan(before)
+  })
+})

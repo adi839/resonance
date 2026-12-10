@@ -14,6 +14,36 @@ export function applyWindowTheme(win: BrowserWindow | null, theme: ThemeMode): v
   win.setTitleBarOverlay({ color: '#00000000', symbolColor: dark ? '#d4d4d8' : '#3f3f46', height: 44 })
 }
 
+/**
+ * The hidden analysis window (ARCHITECTURE §2 "Features"): sandboxed, muted, never shown, with a preload that
+ * exposes only `analysis.next/done`. Main marks it internal so it gets no app API and no broadcasts.
+ */
+export function createAnalysisWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    show: false,
+    width: 320,
+    height: 200,
+    skipTaskbar: true,
+    focusable: false,
+    title: 'Resonance analysis',
+    webPreferences: {
+      preload: join(__dirname, '../preload/analysis.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      // a hidden window's timers are throttled otherwise; the pauses between songs are set by main
+      backgroundThrottling: false,
+      spellcheck: false
+    }
+  })
+  win.webContents.setAudioMuted(true)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/analysis.html`)
+  else void win.loadFile(join(__dirname, '../renderer/analysis.html'))
+  return win
+}
+
 export function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1360,

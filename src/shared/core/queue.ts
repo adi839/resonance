@@ -7,7 +7,7 @@
 import type { ContextType } from '../types'
 import { mulberry32, smartShuffle } from './shuffle'
 
-export type Origin = 'context' | 'priority' | 'autoplay'
+export type Origin = 'context' | 'priority' | 'autoplay' | 'smart'
 export type RepeatMode = 'off' | 'all' | 'one'
 
 export interface QueueItem {
@@ -18,6 +18,12 @@ export interface QueueItem {
   index?: number
   /** the context the item came from (context items) or played during (others, set when it enters history) */
   ctx?: string
+}
+
+/** A Smart Shuffle pick: plays right after the context track at position `after` in `order`. */
+export interface SmartEntry {
+  after: number
+  item: QueueItem
 }
 
 export interface QueueContext {
@@ -39,6 +45,9 @@ export interface QueueState {
   /** played items, newest last */
   history: QueueItem[]
   shuffle: boolean
+  /** Smart Shuffle: recommended songs between the context's (shuffled) songs, every 3–4 tracks */
+  smart: boolean
+  smartQ: SmartEntry[]
   repeat: RepeatMode
   /** seed of this context's shuffle; `pass` counts repeat-all reshuffles */
   seed: number
@@ -72,6 +81,10 @@ export type QueueAction =
   | { type: 'removeUpcoming'; positions: number[] }
   | { type: 'clearPriority' }
   | { type: 'setShuffle'; on: boolean; seed?: number }
+  | { type: 'setSmart'; on: boolean; seed?: number }
+  | { type: 'addSmart'; trackIds: number[] }
+  | { type: 'removeSmart'; uids: number[] }
+  | { type: 'jumpToSmart'; uid: number }
   | { type: 'setRepeat'; mode: RepeatMode }
   | { type: 'appendAutoplay'; trackIds: number[] }
 
@@ -88,6 +101,8 @@ export function emptyQueue(seed = 1): QueueState {
     current: null,
     history: [],
     shuffle: false,
+    smart: false,
+    smartQ: [],
     repeat: 'off',
     seed: seed >>> 0,
     pass: 0,
@@ -169,9 +184,12 @@ function playContext(s: QueueState, a: Extract<QueueAction, { type: 'playContext
     order,
     cursor: -1,
     shuffle,
+    // Smart Shuffle lives on top of shuffle: a context played in order (a station) ends it
+    smart: shuffle && s.smart,
     seed,
     pass: 0,
     autoplay: [],
+    smartQ: [],
     ended: false,
     history: pushHistory(s),
     current: null
@@ -194,11 +212,19 @@ function next(s: QueueState, auto: boolean, env: QueueEnv): QueueState {
   let st: QueueState = { ...s, history: pushHistory(s), ended: false }
   let wraps = 0
   // bounded: every iteration consumes one item or wraps (at most twice)
-  for (let guard = st.priority.length + st.autoplay.length + 2 * st.order.length + 4; guard > 0; guard--) {
+  for (let guard = st.priority.length + st.autoplay.length + st.smartQ.length + 2 * st.order.length + 4; guard > 0; guard--) {
     if (st.priority.length) {
       const [head, ...rest] = st.priority
       st = { ...st, priority: rest }
       if (env.playable(head.trackId)) return { ...st, current: head, playId: s.playId + 1 }
+      continue
+    }
+    // a Smart Shuffle pick waiting after the context track that played last
+    const k = st.context ? st.smartQ.findIndex((e) => e.after === st.cursor) : -1
+    if (k >= 0) {
+      const e = st.smartQ[k]
+      st = { ...st, smartQ: [...st.smartQ.slice(0, k), ...st.smartQ.slice(k + 1)] }
+      if (env.playable(e.item.trackId)) return { ...st, current: e.item, playId: s.playId + 1 }
       continue
     }
     if (st.context && st.cursor + 1 < st.order.length) {
@@ -214,7 +240,8 @@ function next(s: QueueState, auto: boolean, env: QueueEnv): QueueState {
       const order = st.shuffle
         ? avoidRepeatAtStart(buildOrder(st.context, true, st.seed, pass, env), st.context, s.current?.trackId, env)
         : st.order
-      st = { ...st, pass, order, cursor: -1 }
+      // picks were placed for the old pass's positions; the next ones come for the new order
+      st = { ...st, pass, order, cursor: -1, smartQ: [] }
       continue
     }
     if (st.autoplay.length) {
@@ -253,7 +280,7 @@ function prev(s: QueueState, positionMs: number, env: QueueEnv): QueueState {
   while (i >= 0 && !env.playable(s.history[i].trackId)) i--
   const h = i >= 0 ? s.history[i] : undefined
   if (h && key && h.ctx === key) {
-    let { priority, autoplay } = s
+    let { priority, autoplay, smartQ } = s
     // the track we leave goes back in front of its layer, so "next" returns to it
     if (cur.origin === 'priority') priority = [cur, ...priority]
     else if (cur.origin === 'autoplay') autoplay = [cur, ...autoplay]
@@ -264,7 +291,10 @@ function prev(s: QueueState, positionMs: number, env: QueueEnv): QueueState {
       const p = s.order.indexOf(h.index)
       if (p >= 0 && p <= fallback) cursor = p // (p beyond it = a track from the previous repeat pass)
     }
-    return { ...s, history: s.history.slice(0, i), priority, autoplay, cursor, current: h, playId: s.playId + 1, ended: false }
+    if (cur.origin === 'smart') smartQ = [{ after: cursor, item: cur }, ...smartQ]
+    // a pick we step back over (the one after the track we return to) is put back where it was
+    if (h.origin === 'smart') smartQ = smartQ.filter((e) => e.item.uid !== h.uid)
+    return { ...s, history: s.history.slice(0, i), priority, autoplay, smartQ, cursor, current: h, playId: s.playId + 1, ended: false }
   }
   if (curIsCtx) {
     for (let p = s.cursor - 1; p >= 0; p--) {
@@ -277,8 +307,8 @@ function prev(s: QueueState, positionMs: number, env: QueueEnv): QueueState {
 }
 
 function setShuffle(s: QueueState, on: boolean, seed: number | undefined, env: QueueEnv): QueueState {
-  if (on === s.shuffle) return s
-  if (!s.context) return { ...s, shuffle: on }
+  if (on === s.shuffle) return on ? s : { ...s, smart: false, smartQ: [] }
+  if (!s.context) return { ...s, shuffle: on, ...(on ? {} : { smart: false, smartQ: [] }) }
   // the context track that is "now" (current, or the last one played before a queued item)
   const nowIndex: number | undefined = isContextItemOf(s.current, s)
     ? s.current!.index
@@ -288,10 +318,32 @@ function setShuffle(s: QueueState, on: boolean, seed: number | undefined, env: Q
   if (on) {
     const newSeed = (seed ?? Math.imul(s.seed ^ 0x5bd1e995, 2654435761)) >>> 0
     const order = buildOrder(s.context, true, newSeed, 0, env, nowIndex)
-    return { ...s, shuffle: true, seed: newSeed, pass: 0, order, cursor: nowIndex != null ? 0 : -1 }
+    return { ...s, shuffle: true, seed: newSeed, pass: 0, order, cursor: nowIndex != null ? 0 : -1, smartQ: [] }
   }
   const order = Array.from({ length: s.context.trackIds.length }, (_, i) => i)
-  return { ...s, shuffle: false, order, cursor: nowIndex ?? -1 }
+  return { ...s, shuffle: false, smart: false, smartQ: [], order, cursor: nowIndex ?? -1 }
+}
+
+/** 3 or 4 context songs between two Smart Shuffle picks, decided by the shuffle seed. */
+function smartGap(seed: number, n: number): number {
+  return 3 + (Math.imul((seed ^ Math.imul(n + 1, 0x9e3779b1)) >>> 0, 2654435761) >>> 31)
+}
+
+function addSmart(s: QueueState, trackIds: number[]): QueueState {
+  if (!s.context || !s.shuffle || !s.smart) return s
+  const taken = new Set([...s.context.trackIds, ...s.smartQ.map((e) => e.item.trackId)])
+  let after = s.smartQ.reduce((m, e) => Math.max(m, e.after), s.cursor)
+  let uid = s.nextUid
+  const added: SmartEntry[] = []
+  for (const trackId of trackIds) {
+    if (taken.has(trackId)) continue
+    const next = after + smartGap(s.seed, uid)
+    if (next > s.order.length - 1) break
+    after = next
+    taken.add(trackId)
+    added.push({ after, item: { uid: uid++, trackId, origin: 'smart' } })
+  }
+  return added.length ? { ...s, smartQ: [...s.smartQ, ...added], nextUid: uid } : s
 }
 
 export function reduce(s: QueueState, a: QueueAction, env: QueueEnv): QueueState {
@@ -309,6 +361,8 @@ export function reduce(s: QueueState, a: QueueAction, env: QueueEnv): QueueState
       return {
         ...s,
         history: pushHistory(s),
+        // picks before the chosen song are skipped with it
+        smartQ: s.smartQ.filter((e) => e.after >= a.position),
         cursor: a.position,
         current: item,
         nextUid: s.nextUid + 1,
@@ -349,12 +403,41 @@ export function reduce(s: QueueState, a: QueueAction, env: QueueEnv): QueueState
     case 'removeUpcoming': {
       const drop = new Set(a.positions.filter((p) => p > s.cursor))
       if (!drop.size) return s
-      return { ...s, order: s.order.filter((_, p) => !drop.has(p)) }
+      const dropped = [...drop]
+      // picks keep their place relative to the songs that stay
+      const smartQ = s.smartQ.map((e) => ({ ...e, after: e.after - dropped.filter((d) => d <= e.after).length }))
+      return { ...s, order: s.order.filter((_, p) => !drop.has(p)), smartQ }
     }
     case 'clearPriority':
       return { ...s, priority: [] }
     case 'setShuffle':
       return setShuffle(s, a.on, a.seed, env)
+    case 'setSmart': {
+      if (!a.on) return s.smart || s.smartQ.length ? { ...s, smart: false, smartQ: [] } : s
+      const shuffled = s.shuffle ? s : setShuffle(s, true, a.seed, env)
+      return shuffled.smart ? shuffled : { ...shuffled, smart: true }
+    }
+    case 'addSmart':
+      return addSmart(s, a.trackIds)
+    case 'removeSmart': {
+      const drop = new Set(a.uids)
+      const smartQ = s.smartQ.filter((e) => !drop.has(e.item.uid))
+      return smartQ.length === s.smartQ.length ? s : { ...s, smartQ }
+    }
+    case 'jumpToSmart': {
+      const e = s.smartQ.find((x) => x.item.uid === a.uid)
+      if (!e || !env.playable(e.item.trackId)) return s
+      // the context songs up to the pick's place count as skipped over
+      return {
+        ...s,
+        history: pushHistory(s),
+        smartQ: s.smartQ.filter((x) => x.after > e.after || (x.after === e.after && x.item.uid !== e.item.uid && s.smartQ.indexOf(x) > s.smartQ.indexOf(e))),
+        cursor: Math.max(s.cursor, e.after),
+        current: e.item,
+        playId: s.playId + 1,
+        ended: false
+      }
+    }
     case 'setRepeat':
       return { ...s, repeat: a.mode }
     case 'appendAutoplay': {
@@ -375,8 +458,8 @@ export function peekNext(s: QueueState, env: QueueEnv): QueueItem | null {
 
 export interface Upcoming {
   priority: QueueItem[]
-  /** next context tracks: position in `order` and track id */
-  context: { position: number; trackId: number }[]
+  /** next context tracks (position in `order`, track id), with Smart Shuffle picks in their places (`smartUid`) */
+  context: { position: number; trackId: number; smartUid?: number }[]
   contextRemaining: number
   autoplay: QueueItem[]
 }
@@ -384,8 +467,15 @@ export interface Upcoming {
 export function upcoming(s: QueueState, limit = 200): Upcoming {
   const context: Upcoming['context'] = []
   if (s.context) {
-    for (let p = s.cursor + 1; p < s.order.length && context.length < limit; p++) {
-      context.push({ position: p, trackId: s.context.trackIds[s.order[p]] })
+    const picks = new Map<number, SmartEntry[]>()
+    for (const e of s.smartQ) {
+      const list = picks.get(e.after)
+      if (list) list.push(e)
+      else picks.set(e.after, [e])
+    }
+    for (let p = s.cursor; p < s.order.length && context.length < limit; p++) {
+      if (p > s.cursor) context.push({ position: p, trackId: s.context.trackIds[s.order[p]] })
+      for (const e of picks.get(p) ?? []) context.push({ position: p, trackId: e.item.trackId, smartUid: e.item.uid })
     }
   }
   return {

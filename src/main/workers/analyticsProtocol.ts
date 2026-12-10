@@ -1,7 +1,14 @@
+import type { RecommenderService } from '../services/recommender'
 import type { StatsService } from '../services/stats'
 
-/** Methods the analytics worker answers (main → worker → main). The recommender (M6) joins here. */
-export type AnalyticsMethods = Pick<StatsService, 'overview' | 'wrapped' | 'periods'>
+/** Methods the analytics worker answers (main → worker → main): stats, Wrapped and the recommender. */
+export type AnalyticsMethods = Pick<StatsService, 'overview' | 'wrapped' | 'periods'> & {
+  recsHome: RecommenderService['home']
+  recsMix: RecommenderService['mix']
+  recsRadio: RecommenderService['radio']
+  recsSmartShuffle: RecommenderService['smartShuffle']
+  recsSimilar: RecommenderService['similar']
+}
 export type AnalyticsMethod = keyof AnalyticsMethods
 
 export interface AnalyticsWorkerData {

@@ -2,6 +2,7 @@ import { FolderPlus, HardDrive, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import type { ThemeMode } from '@shared/settings'
+import type { AnalysisStatus } from '@shared/analysis'
 import { Button, IconButton, Pill, Switch } from '../components/common/controls'
 import { formatRelative } from '../lib/format'
 import { cn } from '../lib/util'
@@ -88,6 +89,51 @@ function HistorySection() {
           void window.resonance.history.clear().then(() => toast(t('settings.cleared')))
         }}
       />
+    </Section>
+  )
+}
+
+/** Live progress of the background analysis (main announces it at most once a second). */
+function useAnalysisStatus(): AnalysisStatus | null {
+  const [status, setStatus] = useState<AnalysisStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    void window.resonance.features.status().then((s) => alive && setStatus(s)).catch(() => {})
+    const off = window.resonance.features.onProgress((s) => setStatus(s))
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+  return status
+}
+
+function RecsSection() {
+  const s = useSettings((st) => st.settings)
+  const update = useSettings((st) => st.update)
+  const status = useAnalysisStatus()
+  if (!s) return null
+  const waiting = status ? status.total - status.analyzed - status.failed : 0
+  const line = !status
+    ? ''
+    : status.total > 0 && waiting <= 0
+      ? t('settings.analysisDone', { total: status.analyzed + status.failed })
+      : status.paused
+        ? `${t('settings.analysisProgress', { done: status.analyzed, total: status.total })} · ${t(`settings.analysisPaused.${status.paused}`)}`
+        : `${t('settings.analysisProgress', { done: status.analyzed, total: status.total })}${status.running ? ` · ${t('settings.analysisRunning')}` : ''}`
+  return (
+    <Section title={t('settings.recs')} hint={t('settings.recsHint')}>
+      <SwitchRow label={t('settings.autoplay')} hint={t('settings.autoplayHint')} checked={s.autoplay} onChange={(v) => void update({ autoplay: v })} />
+      <SwitchRow label={t('settings.smartShuffle')} hint={t('settings.smartShuffleHint')} checked={s.smartShuffle} onChange={(v) => void update({ smartShuffle: v })} />
+      <SwitchRow label={t('settings.analysis')} hint={t('settings.analysisHint')} checked={s.audioAnalysis} onChange={(v) => void update({ audioAnalysis: v })} />
+      {status && status.total > 0 && (
+        <div className="mt-3" data-testid="analysis-status">
+          <div className="h-1 overflow-hidden rounded-full bg-fg/10">
+            <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.round(((status.analyzed + status.failed) / status.total) * 100)}%` }} />
+          </div>
+          <div className="mt-1.5 text-xs text-muted tabular">{line}</div>
+        </div>
+      )}
     </Section>
   )
 }
@@ -186,6 +232,8 @@ export function SettingsPage() {
           <Button onClick={() => useUi.getState().setShortcuts(true)}>{t('shortcuts.show')}</Button>
         </div>
       </Section>
+
+      <RecsSection />
 
       <OnlineSection />
 

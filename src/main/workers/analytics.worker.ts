@@ -1,6 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { openDatabase } from '../db/connection'
 import { StatsService } from '../services/stats'
+import { RecommenderService } from '../services/recommender'
 import type { AnalyticsMethods, AnalyticsRequest, AnalyticsResponse, AnalyticsWorkerData } from './analyticsProtocol'
 
 /**
@@ -13,11 +14,17 @@ if (!port) throw new Error('analytics.worker must run as a worker thread')
 const data = workerData as AnalyticsWorkerData
 const db = openDatabase(data.dbPath, { migrate: false })
 const stats = new StatsService(db)
+const recs = new RecommenderService(db)
 
 const handlers: AnalyticsMethods = {
   overview: (range, now) => stats.overview(range, now),
   wrapped: (period) => stats.wrapped(period),
-  periods: () => stats.periods()
+  periods: () => stats.periods(),
+  recsHome: (now) => recs.home(now),
+  recsMix: (key, now) => recs.mix(key, now),
+  recsRadio: (seed, opts) => recs.radio(seed, opts),
+  recsSmartShuffle: (input) => recs.smartShuffle(input),
+  recsSimilar: (id, limit) => recs.similar(id, limit)
 }
 
 port.on('message', (req: AnalyticsRequest) => {

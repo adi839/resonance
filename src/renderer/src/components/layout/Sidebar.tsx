@@ -6,7 +6,9 @@ import { t, type MessageKey } from '@shared/i18n'
 import { cn } from '../../lib/util'
 import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
+import { useFeedback } from '../../stores/feedback'
 import { useSettings } from '../../stores/settings'
+import { LikedArt } from '../../pages/LikedPage'
 import { Cover } from '../Cover'
 import { IconButton, Tooltip } from '../common/controls'
 import { EqBars } from '../tracks/EqBars'
@@ -43,6 +45,30 @@ const SECTIONS: { tab: string; icon: Icon; key: MessageKey }[] = [
   { tab: 'folders', icon: Folder, key: 'library.folders' }
 ]
 
+function LikedEntry({ collapsed, count, active, playing }: { collapsed: boolean; count: number; active: boolean; playing: boolean }) {
+  const item = (
+    <NavLink
+      to="/liked"
+      data-testid="sidebar-liked"
+      className={({ isActive }) =>
+        cn('group flex w-full items-center gap-3 rounded-md p-2 text-left transition-colors hover:bg-fg/[0.06]', isActive && 'bg-fg/[0.08]', collapsed && 'justify-center')
+      }
+    >
+      <LikedArt className="h-12 w-12" iconClassName="h-5 w-5" />
+      {!collapsed && (
+        <span className="min-w-0 flex-1">
+          <span className={cn('block truncate text-[15px] font-medium', active ? 'text-accent' : 'text-fg')}>{t('likes.title')}</span>
+          <span className="block truncate text-[13px] text-muted">
+            {t('kinds.playlist')} • {t('library.songCount', { count })}
+          </span>
+        </span>
+      )}
+      {!collapsed && active && <EqBars playing={playing} />}
+    </NavLink>
+  )
+  return collapsed ? <Tooltip label={t('likes.title')} side="right">{item}</Tooltip> : item
+}
+
 export function Sidebar() {
   const collapsed = useSettings((s) => s.settings?.ui.sidebarCollapsed ?? false)
   const update = useSettings((s) => s.update)
@@ -51,6 +77,8 @@ export function Sidebar() {
     useShallow((s) => ({ songs: s.tracks.length, albums: s.albums.length, artists: s.artists.length, genres: s.genres.length, folders: s.folders.length }))
   )
   const playingAlbum = usePlayer((s) => (s.context?.type === 'album' ? s.context.id : null))
+  const playingLiked = usePlayer((s) => s.context?.type === 'liked')
+  const likedCount = useFeedback((s) => s.liked.size)
   const isPlaying = usePlayer((s) => s.isPlaying)
   const navigate = useNavigate()
 
@@ -103,6 +131,7 @@ export function Sidebar() {
         )}
 
         <div className="scroll-y min-h-0 flex-1 px-2 pb-2">
+          <LikedEntry collapsed={collapsed} count={likedCount} active={playingLiked} playing={isPlaying} />
           {!collapsed && recent.length > 0 && (
             <div className="px-2 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-subtle">{t('library.recentlyAdded')}</div>
           )}

@@ -18,6 +18,8 @@ export interface Settings {
   }
   autoplay: boolean
   smartShuffle: boolean
+  /** analyse songs in the background for the recommender (pauses on battery) */
+  audioAnalysis: boolean
   online: {
     enabled: boolean
     lyrics: boolean
@@ -53,7 +55,8 @@ export const DEFAULT_SETTINGS: Settings = {
     eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   },
   autoplay: true,
-  smartShuffle: false,
+  smartShuffle: true,
+  audioAnalysis: true,
   online: { enabled: true, lyrics: true, coverArt: true, lastfmApiKey: '', contactUrl: '' },
   history: { paused: false },
   lyrics: { saveLrcFiles: false },

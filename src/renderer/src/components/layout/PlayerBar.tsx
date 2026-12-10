@@ -1,4 +1,5 @@
-import { ListMusic, Maximize2, Mic2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ListMusic, Maximize2, Mic2, Pause, Play, Repeat, Repeat1, SkipBack, SkipForward, Sparkles, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { ShuffleButton } from '../common/ShuffleButton'
 import { motion } from 'motion/react'
 import { useState } from 'react'
 import { Link } from 'react-router'
@@ -10,11 +11,13 @@ import { usePlayer } from '../../stores/player'
 import { useSettings } from '../../stores/settings'
 import { useUi } from '../../stores/ui'
 import { Cover } from '../Cover'
+import { LikeButton } from '../common/LikeButton'
 import { IconButton, keepFocus, Slider } from '../common/controls'
 import { toggleLyricsPanel, toggleQueuePanel } from './RightPanel'
 
 function NowPlaying() {
   const currentId = usePlayer((s) => s.currentId)
+  const smartPick = usePlayer((s) => s.queue.current?.origin === 'smart')
   const track = useLibrary((s) => (currentId != null ? s.trackById.get(currentId) : undefined))
   if (!track) {
     return (
@@ -38,9 +41,16 @@ function NowPlaying() {
         </span>
       </button>
       <div className="min-w-0">
-        <Link to={track.albumId != null ? `/album/${track.albumId}` : '/'} className="block truncate text-sm font-semibold text-fg hover:underline">
-          {track.title}
-        </Link>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Link to={track.albumId != null ? `/album/${track.albumId}` : '/'} className="block truncate text-sm font-semibold text-fg hover:underline">
+            {track.title}
+          </Link>
+          {smartPick && (
+            <span title={t('queue.smartPick')} data-testid="smart-pick-badge" className="shrink-0 text-accent">
+              <Sparkles className="h-3.5 w-3.5" fill="currentColor" strokeWidth={1.5} />
+            </span>
+          )}
+        </div>
         {track.artistIds[0] != null ? (
           <Link to={`/artist/${track.artistIds[0]}`} className="block truncate text-xs text-muted hover:text-fg hover:underline">
             {track.artist}
@@ -49,6 +59,7 @@ function NowPlaying() {
           <span className="block truncate text-xs text-muted">{track.artist || t('library.unknownArtist')}</span>
         )}
       </div>
+      <LikeButton trackId={track.id} className="ml-1" />
     </motion.div>
   )
 }
@@ -57,9 +68,8 @@ function Transport() {
   const isPlaying = usePlayer((s) => s.isPlaying)
   const hasTrack = usePlayer((s) => s.currentId != null)
   const durationMs = usePlayer((s) => s.durationMs)
-  const shuffle = usePlayer((s) => s.queue.shuffle)
   const repeat = usePlayer((s) => s.queue.repeat)
-  const { toggle, next, prev, seek, toggleShuffle, cycleRepeat } = usePlayer.getState()
+  const { toggle, next, prev, seek, cycleRepeat } = usePlayer.getState()
   const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat
   const pos = usePosition()
   const [drag, setDrag] = useState<number | null>(null)
@@ -68,10 +78,7 @@ function Transport() {
   return (
     <div className="flex w-full max-w-[720px] flex-col items-center gap-1">
       <div className="flex items-center gap-4">
-        <IconButton label={shuffle ? t('player.shuffleOn') : t('player.shuffleOff')} size="sm" active={shuffle} aria-pressed={shuffle} onClick={toggleShuffle} className="relative">
-          <Shuffle className="h-[18px] w-[18px]" />
-          {shuffle && <ActiveDot />}
-        </IconButton>
+        <ShuffleButton size="sm" iconClassName="h-[18px] w-[18px]" dot />
         <IconButton label={t('player.previous')} size="sm" disabled={!hasTrack} onClick={prev}>
           <SkipBack className="h-5 w-5" fill="currentColor" />
         </IconButton>

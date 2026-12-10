@@ -1,10 +1,13 @@
-import { Disc3, Folder, ListEnd, ListPlus, ListX, Mic2, Play } from 'lucide-react'
+import { Ban, Disc3, EyeOff, Folder, Heart, HeartOff, ListEnd, ListPlus, ListX, Mic2, Play, Radio } from 'lucide-react'
 import { ContextMenu } from 'radix-ui'
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { t } from '@shared/i18n'
 import type { PlayContext } from '@shared/types'
+import { setArtistBlocked, setHidden, setLiked, useFeedback } from '../../stores/feedback'
+import { useLibrary } from '../../stores/library'
 import { trackOf, usePlayer } from '../../stores/player'
+import { startRadio } from '../../stores/recs'
 import { toast } from '../../stores/toast'
 
 /* ───────── building blocks ───────── */
@@ -85,6 +88,11 @@ export function TrackMenuArea({ children, onPlay, extra, className }: TrackMenuO
 function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions & { trackId: number; row: HTMLElement }) {
   const navigate = useNavigate()
   const track = trackOf(trackId)
+  const liked = useFeedback((s) => s.liked.has(trackId))
+  const hidden = useFeedback((s) => s.hidden.has(trackId))
+  const artistId = track?.artistIds[0]
+  const blocked = useFeedback((s) => artistId != null && s.blockedArtists.has(artistId))
+  const artistName = useLibrary((s) => (artistId != null ? s.artistById.get(artistId)?.name : undefined))
   if (!track) return null
   const q = queueActions([trackId])
   return (
@@ -100,6 +108,21 @@ function TrackMenuItems({ trackId, row, onPlay, extra }: TrackMenuOptions & { tr
       <MenuItem icon={<ListEnd className="h-4 w-4" />} disabled={!track.playable} onSelect={q.addToQueue}>
         {t('menu.addToQueue')}
       </MenuItem>
+      <MenuItem icon={<Radio className="h-4 w-4" />} disabled={!track.playable} onSelect={() => void startRadio({ type: 'track', id: trackId }, track.title)}>
+        {t('menu.songRadio')}
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem icon={liked ? <HeartOff className="h-4 w-4" /> : <Heart className="h-4 w-4" />} onSelect={() => setLiked(trackId, !liked)}>
+        {t(liked ? 'likes.unlike' : 'likes.like')}
+      </MenuItem>
+      <MenuItem icon={<EyeOff className="h-4 w-4" />} onSelect={() => setHidden(trackId, !hidden)}>
+        {t(hidden ? 'likes.unhide' : 'likes.hide')}
+      </MenuItem>
+      {artistId != null && artistName && (
+        <MenuItem icon={<Ban className="h-4 w-4" />} onSelect={() => setArtistBlocked(artistId, artistName, !blocked)}>
+          {t(blocked ? 'likes.unblockArtist' : 'likes.blockArtist', { name: artistName })}
+        </MenuItem>
+      )}
       <MenuSeparator />
       {track.albumId != null && (
         <MenuItem icon={<Disc3 className="h-4 w-4" />} onSelect={() => navigate(`/album/${track.albumId}`)}>
@@ -148,6 +171,7 @@ export function ContextMenuFor({ ctx, children, goTo }: { ctx: () => PlayContext
           <MenuItem icon={<ListEnd className="h-4 w-4" />} onSelect={() => queueActions(playableIds(ctx())).addToQueue()}>
             {t('menu.addToQueue')}
           </MenuItem>
+          <RadioItem ctx={ctx} />
           {goTo && (
             <>
               <MenuSeparator />
@@ -159,6 +183,17 @@ export function ContextMenuFor({ ctx, children, goTo }: { ctx: () => PlayContext
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  )
+}
+
+/** "Go to album / artist radio" for album and artist contexts. */
+function RadioItem({ ctx }: { ctx: () => PlayContext }) {
+  const c = ctx()
+  if ((c.type !== 'album' && c.type !== 'artist') || !/^\d+$/.test(c.id)) return null
+  return (
+    <MenuItem icon={<Radio className="h-4 w-4" />} onSelect={() => void startRadio({ type: c.type as 'album' | 'artist', id: Number(c.id) }, c.name)}>
+      {t(c.type === 'album' ? 'menu.albumRadio' : 'menu.artistRadio')}
+    </MenuItem>
   )
 }
 

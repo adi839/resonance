@@ -1,7 +1,14 @@
+import type { AnalysisStatus } from '../analysis'
 import type {
   AlbumRow,
   ArtistRow,
   ExportRect,
+  FeedbackState,
+  MixDetail,
+  MixSummary,
+  RadioResult,
+  RadioSeed,
+  RecItem,
   Folder,
   GenreRow,
   LibraryDelta,
@@ -49,6 +56,16 @@ export interface InvokeContract {
   'stats:periods': [[], WrappedPeriod[]]
   'stats:wrapped': [[period: { year: number; month: number | null }], WrappedData]
   'stats:exportImage': [[rect: ExportRect, suggestedName: string], string | null]
+  'feedback:state': [[], FeedbackState]
+  'feedback:setLiked': [[trackId: number, liked: boolean], void]
+  'feedback:setHidden': [[trackId: number, hidden: boolean], void]
+  'feedback:setArtistBlocked': [[artistId: number, blocked: boolean], void]
+  'features:status': [[], AnalysisStatus]
+  'recs:home': [[], MixSummary[]]
+  'recs:mix': [[key: string], MixDetail | null]
+  'recs:radio': [[seed: RadioSeed, opts: { count: number; exclude: number[] }], RadioResult]
+  'recs:smartShuffle': [[input: { trackIds: number[]; exclude: number[]; count: number }], RecItem[]]
+  'recs:similar': [[trackId: number, limit: number], RecItem[]]
   'lyrics:get': [[trackId: number], LyricsResult]
   'lyrics:refetch': [[trackId: number], LyricsResult]
   'lyrics:setOffset': [[trackId: number, ms: number], void]
@@ -66,6 +83,10 @@ export interface EventContract {
   'player:flush': null
   /** a play was logged or the history was cleared */
   'history:changed': null
+  /** likes / hidden songs / blocked artists changed (any window) */
+  'feedback:changed': FeedbackState
+  /** background audio analysis progressed or paused/resumed */
+  'features:progress': AnalysisStatus
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -119,6 +140,31 @@ export interface ResonanceApi {
     wrapped(period: { year: number; month: number | null }): Promise<WrappedData>
     /** capture part of the window as a PNG and offer to save it; resolves to the saved path or null */
     exportImage(rect: ExportRect, suggestedName: string): Promise<string | null>
+  }
+  feedback: {
+    state(): Promise<FeedbackState>
+    setLiked(trackId: number, liked: boolean): Promise<void>
+    /** "Hide from recommendations" */
+    setHidden(trackId: number, hidden: boolean): Promise<void>
+    /** "Don't recommend this artist" */
+    setArtistBlocked(artistId: number, blocked: boolean): Promise<void>
+    onChanged(cb: (state: FeedbackState) => void): Unsubscribe
+  }
+  /** the recommender (runs in the analytics worker) */
+  recs: {
+    /** the day's "Made for you" mixes (generated once a day, or when the library changes) */
+    home(): Promise<MixSummary[]>
+    mix(key: string): Promise<MixDetail | null>
+    /** a station from a song, artist or album, or (autoplay) from the songs that just played */
+    radio(seed: RadioSeed, opts: { count: number; exclude: number[] }): Promise<RadioResult>
+    /** songs that fit a set (Smart Shuffle), never from the set itself */
+    smartShuffle(input: { trackIds: number[]; exclude: number[]; count: number }): Promise<RecItem[]>
+    similar(trackId: number, limit: number): Promise<RecItem[]>
+  }
+  /** background audio analysis (the recommender's audio features) */
+  features: {
+    status(): Promise<AnalysisStatus>
+    onProgress(cb: (s: AnalysisStatus) => void): Unsubscribe
   }
   lyrics: {
     /** local sources first, then LRCLIB when online lyrics are on; cached per track */

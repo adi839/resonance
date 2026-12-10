@@ -18,13 +18,13 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 │ typed IPC router (zod-validated)                                                                     │
 │                                                                                                      │
 │   ├─ worker_thread: scanner      (walk, music-metadata, covers via sharp, palettes, own DB conn)     │
-│   └─ worker_thread: analytics    (stats + Wrapped since M4; recommender joins in M6; own DB conn)    │
+│   └─ worker_thread: analytics    (stats + Wrapped since M4; recommender since M6; own DB conn)       │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
         ▲ IPC (contextBridge, typed)            ▲ IPC                         ▲ IPC
 ┌───────┴──────────── Main renderer ────────┐ ┌─┴──────── Mini renderer ──┐ ┌─┴──── Analysis renderer (hidden) ────┐
 │ React UI (Zustand, Tailwind, Framer)      │ │ small always-on-top UI    │ │ decodeAudioData + OfflineAudioCtx    │
-│ AUDIO ENGINE (2× <audio> + Web Audio)     │ │ mirrors player state via  │ │ Web Worker: essentia.js (WASM)       │
-│ queue/shuffle (shared core) · mediaSession│ │ main-process relay        │ │ → features + loudness → main → DB    │
+│ AUDIO ENGINE (2× <audio> + Web Audio)     │ │ mirrors player state via  │ │ pure-TS DSP (audioFeatures.ts, D147) │
+│ queue/shuffle (shared core) · mediaSession│ │ main-process relay        │ │ → features + vector → main → DB      │
 │ library cache (20k rows in memory)        │ └───────────────────────────┘ └──────────────────────────────────────┘
 └───────────────────────────────────────────┘
 ```
@@ -111,12 +111,15 @@ Rules:
 4. The renderer reads `engine.positionMs` on `requestAnimationFrame`; React re-renders only when the active
    line changes, and word sweeps are painted straight into the DOM (a `--p` variable per word).
 
-**Features**
-1. Main queues tracks missing features (priority: play count, then added date) and opens the hidden
-   analysis window.
-2. The window pulls jobs and fetches `resonance://media/<id>` as an ArrayBuffer, decodes, downmixes and
-   analyses it in its worker, then posts results.
-3. Main writes them to `audio_features`.
+**Features** (M6, D147–D149)
+1. Main (`services/features.ts`) queues songs without features for the current `FEATURE_VERSION`
+   (most played first, then newest; ≤ 20 min) and opens the hidden, sandboxed analysis window. It
+   pauses on battery, during scans and when the setting is off.
+2. The window pulls one job at a time (`analysis.next`) and fetches `resonance://media/<id>`. It decodes
+   with `OfflineAudioContext.decodeAudioData`, downmixes the middle 90 s, runs `extractFeatures` and posts
+   the result (`analysis.done`, zod-checked in main). It waits between songs, so a core is never pinned.
+3. Main writes `audio_features`, including the 22-number similarity vector, and announces progress at
+   most once a second. The window closes 4 s after the last job.
 
 ---
 
@@ -591,9 +594,17 @@ frames into lines; `toLrc` writes the `.lrc` files saved next to songs.
   - **Time capsule**: a decade the user loves, rotating daily.
   - **Recently added**.
   - **Cold start** (< 20 counted plays): metadata + audio clusters only, flagged `cold_start = 1` in the UI.
-- **radio.ts**: from a seed, repeatedly take the neighbours of the last 2 tracks and sample with weights
-  `score² × freshness × artistCooldown`, with ε = 0.15 exploration. The caller passes the exclude list,
-  so a mix never repeats a track.
+- **radio.ts**: `radio()` scores candidates as `0.4 × similarity to the last songs + 0.6 × similarity to the
+  seeds` (anchored, D153). It samples among those ≥ 0.5 × the best score, with weights
+  `score² × freshness × artistCooldown × taste` and ε = 0.15 exploration. The caller passes the exclude
+  list, so a station never repeats a track. `recommendForSet()` ranks songs similar to a whole set
+  (Smart Shuffle, D155).
+- Neighbour lists are computed in memory by the worker (`NeighborCache`, 80 per seed, rebuilt when the
+  library or feedback changes); `track_neighbors` stays empty.
+- **Where the results go** (M6): `RecommenderService` in the analytics worker answers `recs:home`,
+  `recs:mix`, `recs:radio`, `recs:smartShuffle` and `recs:similar`. Mixes are stored in `mixes` /
+  `mix_tracks` until local midnight (D150). The renderer's `stores/recs.ts` watches the queue and tops
+  up autoplay (D154) and Smart Shuffle picks (D155) in the background; nothing waits on it.
 
 ### 5.8 Playlist import matching (`shared/core/playlistMatch.ts`, `shared/core/importParsers.ts`)
 Turns an external song list into a local playlist. **Only titles, artists, albums, durations and ISRCs are
@@ -768,7 +779,7 @@ resonance/
    │  ├─ services/  library.ts  watcher.ts  history.ts  stats.ts  search.ts  playlists.ts  playlistImport.ts  lyrics.ts
    │  │             settings.ts  covers.ts  features.ts  wrappedExport.ts
    │  ├─ net/  netClient.ts  rateLimiter.ts  httpCache.ts  lrclib.ts  lastfm.ts  musicbrainz.ts  spotify.ts  youtube.ts
-   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats now, recommender in M6)
+   │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender)
    ├─ preload/  index.ts  analysis.ts
    └─ renderer/
       ├─ index.html  mini.html  analysis.html
@@ -782,7 +793,7 @@ resonance/
          ├─ theme/  tokens.css  dynamicColor.ts  contrast.ts
          ├─ hooks/  useShortcuts.ts  useDynamicColor.ts  useBattery.ts
          ├─ mini/   MiniApp.tsx
-         └─ analysis/  analysisMain.ts  essentia.worker.ts  meyda.worker.ts
+         └─ analysis/  main.ts   (hidden analysis window: fetch → decode → extractFeatures)
 tests (colocated): src/shared/core/**/*.test.ts  (Vitest)
 ```
 

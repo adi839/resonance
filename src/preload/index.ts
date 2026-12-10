@@ -62,6 +62,24 @@ const api: ResonanceApi = {
     wrapped: (period) => invoke('stats:wrapped', period),
     exportImage: (rect, name) => invoke('stats:exportImage', rect, name)
   },
+  feedback: {
+    state: () => invoke('feedback:state'),
+    setLiked: (trackId, liked) => invoke('feedback:setLiked', trackId, liked),
+    setHidden: (trackId, hidden) => invoke('feedback:setHidden', trackId, hidden),
+    setArtistBlocked: (artistId, blocked) => invoke('feedback:setArtistBlocked', artistId, blocked),
+    onChanged: (cb) => on('feedback:changed', cb)
+  },
+  recs: {
+    home: () => invoke('recs:home'),
+    mix: (key) => invoke('recs:mix', key),
+    radio: (seed, opts) => invoke('recs:radio', seed, opts),
+    smartShuffle: (input) => invoke('recs:smartShuffle', input),
+    similar: (trackId, limit) => invoke('recs:similar', trackId, limit)
+  },
+  features: {
+    status: () => invoke('features:status'),
+    onProgress: (cb) => on('features:progress', cb)
+  },
   lyrics: {
     get: (trackId) => invoke('lyrics:get', trackId),
     refetch: (trackId) => invoke('lyrics:refetch', trackId),

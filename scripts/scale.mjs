@@ -175,6 +175,42 @@ await sleep(800)
 await win.screenshot({ path: join(outDir, 'search-typing.png') })
 const duringTyping = (await takeLongTasks()).after
 
+// M6 recommendations at full scale (they run in the analytics worker): synthetic history, then
+// mixes (first build and cached), song radio and Smart Shuffle picks, timed through IPC
+const seededPlays = await app.evaluate(({}, n) => {
+  const h = globalThis.__resonance.history
+  const ids = globalThis.__resonance.db.prepare('SELECT id FROM tracks WHERE playable = 1 ORDER BY id LIMIT ?').all(n).map((r) => r.id)
+  const now = Date.now()
+  let count = 0
+  for (let day = 90; day >= 1; day--) {
+    let t = now - day * 86400000
+    for (let k = 0; k < 12; k++) {
+      const id = ids[(k * 37 + day * 11) % ids.length]
+      if (h.log({ trackId: id, startedAt: t, endedAt: t + 28000, msListened: 28000, durationMs: 30000, endReason: 'ended', contextType: 'album', contextId: null, source: 'user' }, now)) count++
+      t += 29000
+    }
+  }
+  return count
+}, 400)
+await takeLongTasks()
+const recs = await win.evaluate(async () => {
+  const time = async (fn) => {
+    const t = performance.now()
+    const r = await fn()
+    return [Math.round(performance.now() - t), r]
+  }
+  const [homeFirstMs, mixes] = await time(() => window.resonance.recs.home())
+  const [homeCachedMs] = await time(() => window.resonance.recs.home())
+  const [mixMs, mix] = await time(() => window.resonance.recs.mix(mixes[0]?.key ?? 'daily-1'))
+  const seed = mix?.trackIds[0] ?? 1
+  const [radioFirstMs, radio] = await time(() => window.resonance.recs.radio({ type: 'track', id: seed }, { count: 30, exclude: [] }))
+  const [radioAgainMs] = await time(() => window.resonance.recs.radio({ type: 'track', id: seed }, { count: 30, exclude: [] }))
+  const page = await window.resonance.library.getTracks(0, 60)
+  const [smartMs, picks] = await time(() => window.resonance.recs.smartShuffle({ trackIds: page.rows.map((r) => r.id), exclude: [], count: 6 }))
+  return { homeFirstMs, homeCachedMs, mixes: mixes.map((m) => `${m.key}:${m.trackCount}`), mixMs, radioFirstMs, radioAgainMs, radioSongs: radio.start.length + radio.picks.length, smartMs, smartPicks: picks.length }
+})
+const duringRecs = (await takeLongTasks()).after
+
 const mem = await app.evaluate(({ app }) => app.getAppMetrics().map((m) => ({ type: m.type, mb: Math.round(m.memory.workingSetSize / 1024) })))
 await app.close()
 
@@ -194,6 +230,8 @@ const report = {
   fetchAllTracksMs: reloadMs,
   search: searchStats,
   longTasksWhileTypingSearch: { count: duringTyping.length, max: Math.max(0, ...duringTyping) },
+  recommendations: { seededPlays, ...recs },
+  longTasksDuringRecs: { count: duringRecs.length, max: Math.max(0, ...duringRecs) },
   memoryMB: mem,
   totalMs: Date.now() - t0
 }

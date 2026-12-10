@@ -11,6 +11,8 @@ import type { PlayerStateService } from '../services/playerState'
 import { exportRectSchema, playEventSchema, playerSaveSchema, playerSnapshotSchema, statsRangeSchema, wrappedPeriodSchema } from './schemas'
 import type { AnalyticsClient } from '../services/analytics'
 import type { HistoryService } from '../services/history'
+import type { FeedbackService } from '../services/feedback'
+import type { FeatureService } from '../services/features'
 import type { LyricsService } from '../services/lyrics'
 import type { FolderService } from '../services/folders'
 import type { SearchService } from '../services/search'
@@ -22,7 +24,23 @@ type Handler<C extends InvokeChannel> = (
   ...args: InvokeArgs<C>
 ) => InvokeResult<C> | Promise<InvokeResult<C>>
 
+/** webContents of helper windows (the hidden analysis window): no app API, no broadcasts */
+const internal = new Set<number>()
+export function markInternal(win: BrowserWindow): void {
+  const id = win.webContents.id
+  internal.add(id)
+  win.once('closed', () => internal.delete(id))
+}
+
+/** The window dialogs and captures belong to (never a hidden helper window). */
+function appWindow(): BrowserWindow | undefined {
+  const focused = BrowserWindow.getFocusedWindow()
+  if (focused && !internal.has(focused.webContents.id)) return focused
+  return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !internal.has(w.webContents.id))
+}
+
 function isTrusted(event: IpcMainInvokeEvent): boolean {
+  if (internal.has(event.sender.id)) return false
   const url = event.senderFrame?.url ?? ''
   const dev = process.env.ELECTRON_RENDERER_URL
   return url.startsWith('file://') || (!!dev && url.startsWith(dev))
@@ -38,7 +56,7 @@ function handle<C extends InvokeChannel>(channel: C, schema: z.ZodType<unknown[]
 
 export function broadcast<C extends EventChannel>(channel: C, payload: EventContract[C]): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send(channel, payload)
+    if (!win.isDestroyed() && !internal.has(win.webContents.id)) win.webContents.send(channel, payload)
   }
 }
 
@@ -54,6 +72,8 @@ export interface IpcDeps {
   history: HistoryService
   analytics: AnalyticsClient
   lyrics: LyricsService
+  feedback: FeedbackService
+  features: FeatureService
 }
 
 const none = z.tuple([])
@@ -69,7 +89,7 @@ function fileName(s: string): string {
 }
 
 async function exportImage(rect: ExportRect, suggestedName: string): Promise<string | null> {
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const win = appWindow()
   if (!win) return null
   const r = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) }
   const image = await win.webContents.capturePage(r)
@@ -89,7 +109,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
   return target
 }
 
-export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics }: IpcDeps): void {
+export function registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features }: IpcDeps): void {
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
   }
@@ -106,11 +126,12 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
 
   handle('folders:list', none, () => repo.getFolders())
   handle('folders:add', none, async () => {
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-    const result = await dialog.showOpenDialog(win, {
+    const win = appWindow()
+    const opts = {
       title: 'Choose a music folder',
-      properties: ['openDirectory', 'multiSelections']
-    })
+      properties: ['openDirectory', 'multiSelections'] as Array<'openDirectory' | 'multiSelections'>
+    }
+    const result = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
     if (!result.canceled && result.filePaths.length) {
       let added = false
       for (const p of result.filePaths) added = folders.add(p) || added
@@ -150,6 +171,22 @@ export function registerIpc({ repo, folders, search, settings, scanner, watcher,
   handle('stats:periods', none, () => analytics.call('periods'))
   handle('stats:wrapped', z.tuple([wrappedPeriodSchema]), (p) => analytics.call('wrapped', p))
   handle('stats:exportImage', z.tuple([exportRectSchema, z.string().max(200)]), (rect, name) => exportImage(rect, name))
+  handle('feedback:state', none, () => feedback.state())
+  handle('feedback:setLiked', z.tuple([int.positive(), z.boolean()]), (id, liked) => feedback.setLiked(id, liked))
+  handle('feedback:setHidden', z.tuple([int.positive(), z.boolean()]), (id, hidden) => feedback.setHidden(id, hidden))
+  handle('feedback:setArtistBlocked', z.tuple([int.positive(), z.boolean()]), (id, blocked) => feedback.setArtistBlocked(id, blocked))
+  handle('features:status', none, () => features.status())
+  const ids = z.array(int.positive()).max(20000)
+  const seedSchema = z.union([
+    z.object({ type: z.enum(['track', 'artist', 'album']), id: int.positive() }),
+    z.object({ type: z.literal('tracks'), ids: z.array(int.positive()).min(1).max(50) })
+  ])
+  handle('recs:home', none, () => analytics.call('recsHome', Date.now()))
+  handle('recs:mix', z.tuple([z.string().regex(/^[a-z0-9-]{1,32}$/)]), (key) => analytics.call('recsMix', key, Date.now()))
+  handle('recs:radio', z.tuple([seedSchema, z.object({ count: int.min(1).max(100), exclude: ids })]), (seed, opts) => analytics.call('recsRadio', seed, opts))
+  handle('recs:smartShuffle', z.tuple([z.object({ trackIds: ids, exclude: ids, count: int.min(1).max(100) })]), (input) => analytics.call('recsSmartShuffle', input))
+  handle('recs:similar', z.tuple([int.positive(), int.min(1).max(100)]), (id, limit) => analytics.call('recsSimilar', id, limit))
+
   handle('lyrics:get', z.tuple([int.positive()]), (id) => lyrics.get(id))
   handle('lyrics:refetch', z.tuple([int.positive()]), (id) => lyrics.refetch(id))
   handle('lyrics:setOffset', z.tuple([int.positive(), int.min(-60_000).max(60_000)]), (id, ms) => lyrics.setOffset(id, ms))

@@ -11,6 +11,7 @@ export const SHORTCUT_GROUPS: { title: MessageKey; items: { keys: string[][]; la
       { keys: [['Ctrl', '←'], ['Ctrl', '→']], label: 'shortcuts.prevNext' },
       { keys: [['Ctrl', '↑'], ['Ctrl', '↓']], label: 'shortcuts.volume' },
       { keys: [['M']], label: 'shortcuts.mute' },
+      { keys: [['L']], label: 'shortcuts.like' },
       { keys: [['Ctrl', 'S']], label: 'shortcuts.shuffle' },
       { keys: [['Ctrl', 'R']], label: 'shortcuts.repeat' }
     ]

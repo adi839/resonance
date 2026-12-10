@@ -33,7 +33,7 @@ export function artistContext(artist: ArtistRow): PlayContext {
 }
 
 /* ───────── Card shell ───────── */
-function CardShell({
+export function CardShell({
   onOpen,
   art,
   title,
@@ -42,9 +42,13 @@ function CardShell({
   onPlay,
   playLabel,
   menuContext,
-  goTo
+  goTo,
+  twoLines
 }: {
-  menuContext: () => PlayContext
+  /** let the subtitle wrap to a second line (mix descriptions) */
+  twoLines?: boolean
+  /** right-click menu (play, queue, go to); none when omitted */
+  menuContext?: () => PlayContext
   goTo?: { label: string; icon: ReactNode; to: string }
   onOpen: () => void
   art: ReactNode
@@ -54,8 +58,7 @@ function CardShell({
   onPlay: () => void
   playLabel: string
 }) {
-  return (
-    <ContextMenuFor ctx={menuContext} goTo={goTo}>
+  const card = (
     <div
       role="link"
       tabIndex={0}
@@ -78,10 +81,16 @@ function CardShell({
       </div>
       <div className="min-w-0">
         <div className="truncate text-[15px] font-semibold text-fg">{title}</div>
-        <div className="mt-0.5 truncate text-[13px] text-muted">{subtitle}</div>
+        <div className={cn('mt-0.5 text-[13px] text-muted', twoLines ? 'line-clamp-2' : 'truncate')}>{subtitle}</div>
       </div>
     </div>
+  )
+  return menuContext ? (
+    <ContextMenuFor ctx={menuContext} goTo={goTo}>
+      {card}
     </ContextMenuFor>
+  ) : (
+    card
   )
 }
 
