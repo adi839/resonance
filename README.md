@@ -1,21 +1,96 @@
-# Resonance
+<p align="center">
+  <img src="build/icon.png" alt="" width="96">
+</p>
 
-A premium desktop music player for **your own music files** on Windows. No streaming, no account:
-point it at your music folders and it builds a beautiful, fast library that works completely offline.
+<h1 align="center">Resonance</h1>
 
-![Home](docs/screenshots/home.png)
+<p align="center">
+  <b>A premium music player for your own music files on Windows.</b><br>
+  No streaming, no account, no ads: point it at your music folders and it builds a beautiful, fast library
+  that works completely offline.
+</p>
 
-| | |
-|---|---|
-| ![Album page](docs/screenshots/album.png) | ![Now Playing with synced lyrics](docs/screenshots/now-playing.png) |
-| ![A playlist](docs/screenshots/playlist.png) | ![Equalizer and playback settings](docs/screenshots/settings-playback.png) |
+<p align="center">
+  <a href="https://github.com/adi839/resonance/releases/latest"><img src="https://img.shields.io/badge/Download-for%20Windows-8B5CF6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+</p>
 
-<p align="center"><img src="docs/screenshots/mini-player.png" alt="The mini player" width="320"></p>
+<p align="center">
+  <a href="https://github.com/adi839/resonance/releases/latest"><img src="https://img.shields.io/github/v/release/adi839/resonance?color=8B5CF6&label=latest%20release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/works-offline-2ea44f" alt="Works offline">
+  <a href="https://github.com/adi839/resonance/releases"><img src="https://img.shields.io/github/downloads/adi839/resonance/total?color=555&label=downloads" alt="Downloads"></a>
+</p>
+
+![Resonance: the home page](docs/screenshots/home.png)
+
+## Highlights
+
+- 🎨 **Looks the part**: colours taken from the album art, full-screen Now Playing, smooth animations,
+  dark and light themes.
+- 🎧 **Sounds right**: gapless playback, crossfade, volume normalisation and a 10-band equalizer.
+- ✨ **Made for you**: Daily Mixes, radio, autoplay and Smart Shuffle, learned from what you play, all on
+  your own computer.
+- 🔎 **Finds anything**: instant, typo-tolerant search across songs, albums, artists, playlists and lyrics.
+- 🎤 **Synced lyrics**: from `.lrc` files, the songs' own tags or LRCLIB, following the song line by line.
+- 📋 **Playlists**: smart playlists, import from Spotify and other players, and free, legal downloads for
+  the songs you're missing.
+- 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
+- 🔒 **Private**: everything stays on your computer; the online extras are optional.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/library.png" alt="Your library: every album with its cover"></td>
+    <td width="50%"><img src="docs/screenshots/artist.png" alt="An artist page"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Your library</b>: every album with its cover</td>
+    <td align="center"><b>Artists</b>: their songs and albums</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/album.png" alt="An album page"></td>
+    <td><img src="docs/screenshots/now-playing.png" alt="Full-screen Now Playing"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Albums</b> take their colours from the cover</td>
+    <td align="center"><b>Now Playing</b>, full screen</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/queue.png" alt="A playlist with the queue open"></td>
+    <td><img src="docs/screenshots/mix.png" alt="A Daily Mix"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Playlists</b> and the queue</td>
+    <td align="center"><b>Daily Mixes</b> made from your library</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/search.png" alt="Search"></td>
+    <td><img src="docs/screenshots/artists.png" alt="All artists"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Search</b> as you type</td>
+    <td align="center"><b>All your artists</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/home-light.png" alt="The light theme"></td>
+    <td><img src="docs/screenshots/settings-playback.png" alt="Equalizer and playback settings"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Light theme</b></td>
+    <td align="center"><b>Equalizer</b>, crossfade and normalisation</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/mini-player.png" alt="The mini player" width="320"><br>
+  <b>Mini player</b>, always on top
+</p>
 
 ## Download and install
 
-1. Open the repository's **Releases** page (right-hand side on GitHub) and download
-   `Resonance-Setup-<version>.exe` from the latest release.
+1. Download `Resonance-Setup-<version>.exe` from the
+   [latest release](https://github.com/adi839/resonance/releases/latest).
 2. Run it. Windows 10 or 11, 64-bit. It installs for your user only (no admin rights needed), and you can
    pick the folder.
 3. The installer is not code-signed, so Windows SmartScreen may show *"Windows protected your PC"*:
@@ -25,7 +100,7 @@ Your library database, listening history, playlists and cover cache live in `%AP
 Uninstalling keeps them, so reinstalling picks up where you left off; delete that folder to remove them too.
 Updating is the same as installing: run the newer installer over the old version.
 
-## What it does
+## Features
 
 - **Library**: scans your folders (MP3, FLAC, M4A/AAC, OGG, Opus, WAV) and keeps watching them; albums,
   artists, genres and folders; embedded and folder covers; untagged files get artist and title from the
@@ -121,8 +196,8 @@ than 260 characters.
 
 End-to-end checks against the built app: `npm run fixtures` (generates test songs), `npm run build`,
 then `npm run smoke`; `node scripts/scale.mjs` checks a 20,000-song library
-(`npm run fixtures -- --bulk 20000` first). `node scripts/screenshots.mjs` (after a smoke run) retakes the
-screenshots above. The tests never reach the real online services: they run against local mock servers.
+(`npm run fixtures -- --bulk 20000` first). The screenshots above show a real library;
+`node scripts/screenshots.mjs` (after a smoke run) takes similar ones from the test library. The tests never reach the real online services: they run against local mock servers.
 
 ## Not in this version
 
