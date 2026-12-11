@@ -207,7 +207,7 @@ one exists. Items marked **⚑** are the ones most worth a glance.
 |---|---|---|
 | D140 | NSIS installer, **per user** (no admin), folder can be changed, desktop + Start-menu shortcuts; app data kept on uninstall; **unsigned** | Brief: an NSIS installer with an app icon. No code-signing certificate exists, so SmartScreen warns once; the README says how to get past it. |
 | D141 | No native rebuild when packaging; ship only Windows x64 binaries; Chromium locales en-US + ro | better-sqlite3 13 and sharp use N-API prebuilds that load in Node and Electron, so tests and the app share one install and packaging needs no compiler. Electron's own exe is ~250 MB of the ~340 MB installed size; the installer is ~120 MB. |
-| D142 | Release installers are built in a **clean clone at a short path** and published as **GitHub Releases**; versions follow milestones (0.5.0 = M5 … 1.0.0 = M7; 1.1.0 = Edit tags) | NSIS can't open paths over 260 characters; a clean clone also guarantees the installer matches a commit. |
+| D142 | Release installers are built in a **clean clone at a short path** and published as **GitHub Releases**; versions follow milestones (0.5.0 = M5 … 1.0.0 = M7; 1.1.0 = Edit tags; 1.2.0 = Free downloads) | NSIS can't open paths over 260 characters; a clean clone also guarantees the installer matches a commit. |
 | D143 | The GitHub repository is **private**; the owner can make it public in Settings → General → Danger Zone | Publishing code or an installer to the world is the owner's call; a private repo already gives them the download (Releases) and a backup. |
 
 ## Made during M6
