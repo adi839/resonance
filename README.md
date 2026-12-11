@@ -57,6 +57,14 @@
     <td align="center"><b>Now Playing</b>, full screen</td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/lyrics.png" alt="Full-screen synced lyrics"></td>
+    <td><img src="docs/screenshots/lyrics-panel.png" alt="The lyrics panel next to an album"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Synced lyrics</b>, full screen, word by word</td>
+    <td align="center"><b>Lyrics</b> next to whatever you browse</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/queue.png" alt="A playlist with the queue open"></td>
     <td><img src="docs/screenshots/mix.png" alt="A Daily Mix"></td>
   </tr>
@@ -73,6 +81,22 @@
     <td align="center"><b>All your artists</b></td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/menu.png" alt="The right-click menu of a song"></td>
+    <td><img src="docs/screenshots/smart-playlist.png" alt="Making a smart playlist"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Right-click</b> any song: radio, playlists, tags…</td>
+    <td align="center"><b>Smart playlists</b> fill themselves from rules</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/tag-editor.png" alt="Editing a song’s tags"></td>
+    <td><img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Edit tags</b>: every change is shown before it’s saved</td>
+    <td align="center"><b>Keyboard shortcuts</b> for everything</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/home-light.png" alt="The light theme"></td>
     <td><img src="docs/screenshots/settings-playback.png" alt="Equalizer and playback settings"></td>
   </tr>
@@ -86,6 +110,9 @@
   <img src="docs/screenshots/mini-player.png" alt="The mini player" width="320"><br>
   <b>Mini player</b>, always on top
 </p>
+
+<sub>The pictures show a real library. The lyrics and Edit tags ones use the test library instead, whose songs
+and lyrics were written for the tests: real lyrics belong to their authors.</sub>
 
 ## Download and install
 
@@ -196,7 +223,7 @@ than 260 characters.
 
 End-to-end checks against the built app: `npm run fixtures` (generates test songs), `npm run build`,
 then `npm run smoke`; `node scripts/scale.mjs` checks a 20,000-song library
-(`npm run fixtures -- --bulk 20000` first). The screenshots above show a real library;
+(`npm run fixtures -- --bulk 20000` first). The screenshots above mostly show a real library;
 `node scripts/screenshots.mjs` (after a smoke run) takes similar ones from the test library. The tests never reach the real online services: they run against local mock servers.
 
 ## Not in this version
