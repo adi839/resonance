@@ -32,6 +32,9 @@ import {
   usePlaylists
 } from '../stores/playlists'
 import { toast } from '../stores/toast'
+import { openFreeDownloads } from '../stores/freeDownloads'
+import { useSettings } from '../stores/settings'
+import { FREE_MAX_SEARCH } from '@shared/freeDownloads'
 import { EmptyState, HeaderSkeleton, NotFound } from './common'
 
 const ROW = 56
@@ -49,6 +52,7 @@ export function PlaylistPage() {
   const playing = usePlayer((s) => s.isPlaying && s.context?.type === 'playlist' && s.context.id === String(id))
   const [filter, setFilter] = useState('')
   const [dropOver, setDropOver] = useState(false)
+  const freeOn = useFreeDownloadsOn()
 
   const ctx = useMemo(() => (detail ? playlistContext(detail, trackById) : null), [detail, trackById])
   const entries = useMemo(() => {
@@ -143,6 +147,25 @@ export function PlaylistPage() {
           >
             <Wand2 className="h-4 w-4" />
             {t('playlists.editRules')}
+          </button>
+        )}
+        {freeOn && detail.missingCount > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              openFreeDownloads(
+                detail.entries
+                  .filter((e) => e.trackId == null)
+                  .map((e) => e.id)
+                  .slice(0, FREE_MAX_SEARCH),
+                detail.name
+              )
+            }
+            className="flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold text-muted ring-1 ring-inset ring-line hover:text-fg hover:ring-fg/40"
+            data-testid="find-free-downloads"
+          >
+            <Download className="h-4 w-4" />
+            {t('freeDownloads.find')}
           </button>
         )}
         <PlaylistMoreMenu detail={detail} />
@@ -490,6 +513,7 @@ function EntryMenuArea({
   children: ReactNode
 }) {
   const [target, setTarget] = useState<{ entry: PlaylistEntry; trackId: number | null; row: HTMLElement } | null>(null)
+  const freeOn = useFreeDownloadsOn()
   return (
     <ContextMenu.Root modal={false}>
       <ContextMenu.Trigger
@@ -520,6 +544,11 @@ function EntryMenuArea({
               />
             ) : (
               <>
+                {freeOn && (
+                  <MenuItem icon={<Download className="h-4 w-4" />} onSelect={() => openFreeDownloads([target.entry.id], target.entry.title)}>
+                    {t('freeDownloads.findOne')}
+                  </MenuItem>
+                )}
                 <StoreSub query={[target.entry.artist, target.entry.title].filter(Boolean).join(' ')} />
                 {onRemove && <RemoveItem onSelect={() => onRemove(target.entry.id)} />}
               </>
@@ -528,6 +557,11 @@ function EntryMenuArea({
       </ContextMenu.Portal>
     </ContextMenu.Root>
   )
+}
+
+/** Free downloads are offered while online features and the free downloads switch are on (D186). */
+function useFreeDownloadsOn(): boolean {
+  return useSettings((s) => !!s.settings && s.settings.online.enabled && s.settings.online.freeDownloads)
 }
 
 function RemoveItem({ onSelect }: { onSelect: () => void }) {

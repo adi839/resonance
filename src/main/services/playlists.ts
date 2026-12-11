@@ -1,6 +1,7 @@
 import type { DB } from '../db/connection'
 import type {
   ImportCommitPlaylist,
+  ImportItem,
   ImportSource,
   PlaylistCreate,
   PlaylistDetail,
@@ -98,6 +99,9 @@ export class PlaylistService {
       delete: db.prepare<[number]>('DELETE FROM playlists WHERE id = ?'),
       entryIds: db.prepare<[number], { id: number; pos: number }>('SELECT id, pos FROM playlist_entries WHERE playlist_id = ? ORDER BY pos, id'),
       memberTracks: db.prepare<[number], { id: number }>('SELECT track_id AS id FROM playlist_entries WHERE playlist_id = ? AND track_id IS NOT NULL'),
+      placeholders: db.prepare<[string], { id: number; title: string; artist: string | null; album: string | null; ms: number | null; isrc: string | null }>(
+        'SELECT id, title, artist, album, duration_ms AS ms, isrc FROM playlist_entries WHERE track_id IS NULL AND id IN (SELECT value FROM json_each(?))'
+      ),
       maxPos: db.prepare<[number], { pos: number | null; n: number }>('SELECT MAX(pos) AS pos, COUNT(*) AS n FROM playlist_entries WHERE playlist_id = ?'),
       addTrack: db.prepare<[number, number, number, number]>(
         `INSERT INTO playlist_entries (playlist_id, pos, track_id, title, artist, album, duration_ms, isrc, added_at)
@@ -414,6 +418,16 @@ export class PlaylistService {
     )()
     if (ids.length) this.changed()
     return ids
+  }
+
+  /** The placeholders among these entries (songs not in the library), in the order given (free downloads, D186). */
+  placeholders(entryIds: number[]): (ImportItem & { entryId: number })[] {
+    if (!entryIds.length) return []
+    const order = new Map(entryIds.map((id, i) => [id, i]))
+    return this.q.placeholders
+      .all(JSON.stringify(entryIds))
+      .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+      .map((r) => ({ entryId: r.id, title: r.title, artist: r.artist, album: r.album, durationMs: r.ms, isrc: r.isrc }))
   }
 
   /** Placeholders whose song has turned up in the library (the worker matched them). */

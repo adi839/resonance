@@ -22,6 +22,7 @@ export class LibraryRepo {
   private countStmt
   private pathStmt
   private livePathStmt
+  private idByPathStmt
 
   constructor(private db: DB) {
     this.tracksStmt = db.prepare(`
@@ -72,6 +73,7 @@ export class LibraryRepo {
         FROM folders f WHERE f.enabled = 1 ORDER BY f.path`)
     this.pathStmt = db.prepare('SELECT path FROM tracks WHERE id = ?')
     this.livePathStmt = db.prepare('SELECT path FROM tracks WHERE id = ? AND missing = 0')
+    this.idByPathStmt = db.prepare('SELECT id FROM tracks WHERE path = ? AND missing = 0')
   }
 
   getTracks(cursor: number, limit: number): TracksPage {
@@ -124,5 +126,11 @@ export class LibraryRepo {
   liveTrackPath(id: number): string | null {
     const row = this.livePathStmt.get(id) as { path: string } | undefined
     return row?.path ?? null
+  }
+
+  /** The song indexed from this file (free downloads bind a placeholder to the file picked for it, D192). */
+  trackIdByPath(path: string): number | null {
+    const row = this.idByPathStmt.get(path) as { id: number } | undefined
+    return row?.id ?? null
   }
 }

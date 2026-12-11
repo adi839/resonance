@@ -224,7 +224,55 @@ function OnlineSection() {
         validate={(v) => (v.length > 200 || /[\r\n();]/.test(v) ? t('settings.contactBad') : null)}
         onSave={(v) => void update({ online: { contactUrl: v } })}
       />
+      <SwitchRow
+        label={t('settings.freeDownloads')}
+        hint={t('settings.freeDownloadsHint')}
+        checked={online.freeDownloads}
+        disabled={!online.enabled}
+        onChange={(v) => void update({ online: { freeDownloads: v } })}
+      />
+      <DownloadFolderRow custom={online.downloadFolder} disabled={!online.enabled || !online.freeDownloads} />
+      <SwitchRow
+        label={t('settings.losslessDownloads')}
+        hint={t('settings.losslessDownloadsHint')}
+        checked={online.losslessDownloads}
+        disabled={!online.enabled || !online.freeDownloads}
+        onChange={(v) => void update({ online: { losslessDownloads: v } })}
+      />
     </Section>
+  )
+}
+
+/** Where free downloads go (D192, D194): set only through the folder dialog, which main opens (D191). */
+function DownloadFolderRow({ custom, disabled }: { custom: string; disabled: boolean }) {
+  const [folder, setFolder] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void window.resonance.freeDownloads.status().then((s) => alive && setFolder(s.folder))
+    return () => {
+      alive = false
+    }
+  }, [custom])
+  return (
+    <div className="mt-5 flex items-center justify-between gap-4" aria-disabled={disabled || undefined}>
+      <div className={cn('min-w-0 transition-opacity', disabled && 'opacity-50')}>
+        <div className="text-sm font-medium">{t('settings.downloadFolder')}</div>
+        <div className="mt-0.5 text-xs text-muted">{t('settings.downloadFolderHint')}</div>
+        <div className="mt-1 truncate text-xs text-subtle" title={folder ?? undefined} data-testid="download-folder">
+          {folder ?? '…'}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {custom && (
+          <Button variant="ghost" disabled={disabled} onClick={() => void window.resonance.freeDownloads.resetFolder().then(setFolder)}>
+            {t('settings.downloadFolderReset')}
+          </Button>
+        )}
+        <Button disabled={disabled} onClick={() => void window.resonance.freeDownloads.chooseFolder().then((f) => f && setFolder(f))}>
+          {t('settings.downloadFolderChange')}
+        </Button>
+      </div>
+    </div>
   )
 }
 

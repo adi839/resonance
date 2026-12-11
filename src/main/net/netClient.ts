@@ -1,3 +1,4 @@
+import { open, rm, type FileHandle } from 'node:fs/promises'
 import type { DB } from '../db/connection'
 
 /**
@@ -55,7 +56,36 @@ export interface GetOptions {
 export type FetchFn = (
   url: string,
   init: { headers: Record<string, string>; signal: AbortSignal }
-) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string>; arrayBuffer?(): Promise<ArrayBuffer> }>
+) => Promise<{
+  status: number
+  headers: { get(name: string): string | null }
+  text(): Promise<string>
+  arrayBuffer?(): Promise<ArrayBuffer>
+  /** the address after redirects */
+  url?: string
+  /** the body as a stream (downloads to a file) */
+  body?: ReadableStream<Uint8Array> | null
+}>
+
+/** The user cancelled a download. */
+export class DownloadCancelled extends Error {
+  constructor() {
+    super('Download cancelled')
+    this.name = 'DownloadCancelled'
+  }
+}
+
+export interface DownloadOptions {
+  /** the largest file accepted; a bigger one is abandoned (and deleted) */
+  maxBytes: number
+  /** the user cancels */
+  signal?: AbortSignal
+  onProgress?: (received: number, total: number | null) => void
+  /** the address must stay on these hosts, also after redirects */
+  allowHost: (host: string) => boolean
+  /** give up when no data arrives for this long (ms) */
+  idleTimeoutMs?: number
+}
 
 export interface NetClientOptions {
   fetch: FetchFn
@@ -75,8 +105,11 @@ export const HOST_INTERVALS: Record<string, number> = {
   'lrclib.net': 350,
   'musicbrainz.org': 1000,
   'coverartarchive.org': 1000,
-  'ws.audioscrobbler.com': 500
+  'ws.audioscrobbler.com': 500,
+  'archive.org': 500,
+  'ccmixter.org': 1000
 }
+const DEFAULT_IDLE_TIMEOUT_MS = 30_000
 const DEFAULT_INTERVAL_MS = 1000
 /** a queued request gives up rather than wait longer than this for a Retry-After block to lift */
 const MAX_WAIT_MS = 2000
@@ -191,6 +224,119 @@ export class NetClient {
       throw new NetError(`HTTP ${status}`, status)
     }
     return { status, data, type: res.headers.get('content-type') }
+  }
+
+  /**
+   * A file download (free downloads, D191) streamed to `dest`, under the same rules as `getJson`: the online
+   * switch, per-host pacing and Retry-After. Instead of the 8 s timeout, it gives up when no data arrives for
+   * `idleTimeoutMs`. `dest` must not exist (it is never overwritten); on any failure it is deleted again.
+   */
+  async download(url: string, dest: string, o: DownloadOptions): Promise<{ bytes: number; type: string | null }> {
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    const host = new URL(url).host
+    if (!o.allowHost(host)) throw new NetError(`${host} is not a download source`)
+    if (o.signal?.aborted) throw new DownloadCancelled()
+    return this.queue(host, () => this.fetchToFile(url, dest, o))
+  }
+
+  private async fetchToFile(url: string, dest: string, o: DownloadOptions): Promise<{ bytes: number; type: string | null }> {
+    if (!this.opts.online()) {
+      this.stats.offline++
+      throw new OfflineError()
+    }
+    if (o.signal?.aborted) throw new DownloadCancelled()
+    const ctrl = new AbortController()
+    let idleFired = false
+    const idleMs = o.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    const cancel = (): void => ctrl.abort()
+    o.signal?.addEventListener('abort', cancel, { once: true })
+    let idle = setTimeout(() => {
+      idleFired = true
+      ctrl.abort()
+    }, idleMs)
+    const bump = (): void => {
+      clearTimeout(idle)
+      idle = setTimeout(() => {
+        idleFired = true
+        ctrl.abort()
+      }, idleMs)
+    }
+    this.stats.requests++
+    let file: FileHandle | null = null
+    let created = false
+    /** where a failure happened: the disk's errors (ENOSPC, EACCES…) reach the caller as they are */
+    let onDisk = false
+    let bytes = 0
+    try {
+      const res = await this.opts.fetch(url, { headers: { 'User-Agent': this.opts.userAgent(), Accept: '*/*' }, signal: ctrl.signal })
+      bump()
+      const { status } = res
+      const finalHost = new URL(res.url || url).host
+      if (!o.allowHost(finalHost)) {
+        await res.body?.cancel().catch(() => undefined)
+        throw new NetError(`redirected to ${finalHost}`, status)
+      }
+      if (status === 429 || status === 503) {
+        await res.body?.cancel().catch(() => undefined)
+        const ms = parseRetryAfter(res.headers.get('retry-after'), this.now())
+        const h = this.hosts.get(new URL(url).host)
+        if (h) h.blockedUntil = this.now() + ms
+        throw new NetError(`HTTP ${status}`, status, ms)
+      }
+      if (!(status >= 200 && status < 300)) {
+        await res.body?.cancel().catch(() => undefined)
+        throw new NetError(`HTTP ${status}`, status)
+      }
+      // with a compressed body Content-Length counts the bytes on the wire, which says nothing about the file
+      const encoding = (res.headers.get('content-encoding') ?? 'identity').trim().toLowerCase()
+      const declared = encoding === 'identity' ? Number(res.headers.get('content-length')) : Number.NaN
+      const total = Number.isFinite(declared) && declared > 0 ? declared : null
+      if (total != null && total > o.maxBytes) {
+        await res.body?.cancel().catch(() => undefined)
+        throw new NetError('response too large', status)
+      }
+      if (!res.body) throw new NetError('empty response', status)
+      onDisk = true
+      file = await open(dest, 'wx')
+      created = true
+      onDisk = false
+      const reader = res.body.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > o.maxBytes) {
+          await reader.cancel().catch(() => undefined)
+          throw new NetError('response too large', status)
+        }
+        onDisk = true
+        await file.write(value)
+        onDisk = false
+        bump()
+        o.onProgress?.(bytes, total)
+      }
+      onDisk = true
+      await file.close()
+      onDisk = false
+      file = null
+      if (total != null && bytes !== total) throw new NetError('download incomplete', status)
+      if (bytes === 0) throw new NetError('empty response', status)
+      return { bytes, type: res.headers.get('content-type') }
+    } catch (e) {
+      this.stats.errors++
+      await file?.close().catch(() => undefined)
+      if (created) await rm(dest, { force: true }).catch(() => undefined)
+      if (o.signal?.aborted) throw new DownloadCancelled()
+      if (e instanceof NetError) throw e
+      if (onDisk) throw e
+      throw new NetError(idleFired ? 'timed out' : `network error: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      clearTimeout(idle)
+      o.signal?.removeEventListener('abort', cancel)
+    }
   }
 
   /** One request at a time per host, starts spaced by the host's interval. */

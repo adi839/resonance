@@ -1,5 +1,6 @@
 import { app, BrowserWindow, nativeTheme, net } from 'electron'
-import { resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import scannerWorkerPath from './workers/scanner.worker?modulePath'
 import analyticsWorkerPath from './workers/analytics.worker?modulePath'
 import tagsWorkerPath from './workers/tags.worker?modulePath'
@@ -15,6 +16,9 @@ import { LrclibClient } from './net/lrclib'
 import { LASTFM_API, LastfmClient } from './net/lastfm'
 import { CAA_API, CoverArtClient, MB_API } from './net/coverArt'
 import { NetClient } from './net/netClient'
+import { IA_BASE, InternetArchiveClient } from './net/internetArchive'
+import { CCMIXTER_BASE, CcMixterClient } from './net/ccmixter'
+import { FreeDownloadService } from './services/freeDownloads'
 import { EnrichmentService } from './services/enrichment'
 import { StorageService } from './services/storage'
 import { MiniPlayer } from './miniPlayer'
@@ -49,6 +53,7 @@ let analytics: AnalyticsClient | null = null
 let features: FeatureService | null = null
 let enrichment: EnrichmentService | null = null
 let tagEditor: TagEditorService | null = null
+let freeDownloads: FreeDownloadService | null = null
 
 /**
  * Ask the renderer for its final player state and wait for it (or 800 ms) — once per quit.
@@ -94,8 +99,10 @@ if (!app.requestSingleInstanceLock()) {
     const mbBase = testing ? process.env.RESONANCE_MB_URL : MB_API
     const caaBase = testing ? process.env.RESONANCE_CAA_URL : CAA_API
     const lastfmBase = testing ? process.env.RESONANCE_LASTFM_URL : LASTFM_API
+    const iaBase = testing ? process.env.RESONANCE_IA_URL : IA_BASE
+    const ccBase = testing ? process.env.RESONANCE_CCMIXTER_URL : CCMIXTER_BASE
     const mockIntervals: Record<string, number> = {}
-    if (testing) for (const u of [mbBase, caaBase, lastfmBase]) if (u) mockIntervals[new URL(u).host] = 50
+    if (testing) for (const u of [mbBase, caaBase, lastfmBase, iaBase, ccBase]) if (u) mockIntervals[new URL(u).host] = 50
     // the one way out to the internet (D46): online switch, pacing, timeouts, cache
     const netClient = new NetClient(db, {
       fetch: (url, init) => net.fetch(url, init),
@@ -194,6 +201,33 @@ if (!app.requestSingleInstanceLock()) {
       pathOf: (id) => repo.liveTrackPath(id),
       rescan: (paths) => rescanning.paths(paths, [], [], true)
     })
+    // free, legal downloads for playlist placeholders (D186–D195): only what the user confirmed, into the
+    // download folder, which becomes a music folder
+    const defaultDownloads = resolve((testing && process.env.RESONANCE_DOWNLOADS_DIR) || join(app.getPath('music'), 'Resonance Downloads'))
+    const watching = watcher
+    freeDownloads = new FreeDownloadService({
+      net: netClient,
+      archive: iaBase ? new InternetArchiveClient(netClient, iaBase) : null,
+      ccmixter: ccBase ? new CcMixterClient(netClient, ccBase) : null,
+      enabled: () => settings.get().online.enabled && settings.get().online.freeDownloads,
+      lossless: () => settings.get().online.losslessDownloads,
+      folder: () => resolve(settings.get().online.downloadFolder || defaultDownloads),
+      placeholders: (ids) => playlists.placeholders(ids),
+      ensureFolder: async (dir) => {
+        await mkdir(dir, { recursive: true })
+        if (folders.add(dir)) {
+          // files from earlier downloads there are read too
+          rescanning.scan(false)
+          await watching.sync(folders.enabled().map((f) => f.path))
+        }
+      },
+      rescan: (paths) => rescanning.paths(paths, [], []),
+      trackIdByPath: (path) => repo.trackIdByPath(path),
+      fill: (pairs) => playlists.fillPlaceholders(pairs),
+      onStatus: (s) => broadcast('freeDownloads:status', s),
+      log: (msg) => console.warn(msg)
+    })
+    const downloads = freeDownloads
     desktop = new DesktopIntegration({
       getWindow: () => mainWindow,
       send: (cmd) => broadcast('player:command', cmd),
@@ -202,10 +236,10 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
-    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor }
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads })
 
     let wasScanning = false
     scanner.on('progress', (p) => {
@@ -217,6 +251,7 @@ if (!app.requestSingleInstanceLock()) {
         // smart playlists and counts follow the library; new songs may fill placeholders
         playlists.invalidate()
         announcePlaylists()
+        downloads.bindPending()
         void fillPlaceholders()
         // new albums may need a cover, new artists their Last.fm data
         online.kick()
@@ -226,6 +261,8 @@ if (!app.requestSingleInstanceLock()) {
     scanner.on('delta', (d) => {
       libraryVersion++
       broadcast('library:changed', d)
+      // a downloaded song is in the library: its placeholder points at it now (D192)
+      if (d.added.length || d.updated.length) downloads.bindPending()
     })
     settings.on('changed', (s) => {
       broadcast('settings:changed', s)
@@ -293,6 +330,7 @@ app.on('before-quit', (e) => {
   desktop?.setQuitting()
   features?.stop()
   enrichment?.stop()
+  freeDownloads?.cancel()
   void (async () => {
     try {
       await flushPlayer()
@@ -301,6 +339,7 @@ app.on('before-quit', (e) => {
       await scanner?.stop()
       await analytics?.stop()
       await tagEditor?.stop()
+      await freeDownloads?.stop()
       db?.close()
     } finally {
       app.exit(0)

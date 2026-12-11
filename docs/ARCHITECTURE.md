@@ -14,7 +14,7 @@ Defaults and trade-offs: [DECISIONS.md](DECISIONS.md).
 │ protocol resonance://media/<trackId>  (HTTP Range, 206)    resonance://cover/<hash>/<size>          │
 │ DB: better-sqlite3 primary connection (WAL) · repositories · migrations                              │
 │ services: library · watcher (chokidar) · history · stats · search · playlists · lyrics · settings   │
-│           NetClient (online switch, rate limits, timeouts, http_cache) → LRCLIB, Last.fm, MB, CAA    │
+│           NetClient (online switch, pacing, timeouts, cache) → LRCLIB, Last.fm, MB, CAA, IA, ccMixter│
 │ typed IPC router (zod-validated)                                                                     │
 │                                                                                                      │
 │   ├─ worker_thread: scanner      (walk, music-metadata, covers via sharp, palettes, own DB conn)     │
@@ -140,6 +140,30 @@ Rules:
    update the library cache, search, albums, playlists and recommendations, and the songs keep their ids.
 5. The renderer reloads an edited song that is playing from a new URL, at the same position; a pre-loaded
    next song is loaded again when its turn comes (D180).
+
+**Free downloads** (after 1.1.0, D186–D195: `main/net/internetArchive.ts`, `main/net/ccmixter.ts`,
+`main/services/freeDownloads.ts`, `renderer/src/components/playlists/FreeDownloadsDialog.tsx`)
+1. **Find free downloads** (a playlist with songs you don't have) or **Find a free download** (a
+   placeholder's menu) opens the dialog, which calls `freeDownloads.search(entryIds)`. Main keeps the
+   entries that are placeholders, groups them by first artist and asks each source once per artist, both
+   sources at once, each paced by NetClient: the Internet Archive's advanced search in Netlabels and the Live
+   Music Archive, then the file lists of up to 6 items (or, for an artist with many concerts, a search per
+   song in titles and set lists); ccMixter's query API. What has no free licence, or is restricted, is
+   dropped (D187–D188), and one file per song is chosen (D189). Nothing is downloaded.
+2. Each file is scored against its placeholder by the import matcher (D76): 0.60 and up are kept, the best 3
+   per song. Main remembers them by key; the renderer gets titles, licences, sources and sizes, never an
+   address (D191).
+3. The user ticks songs (sure studio matches start ticked), reads the confirmation (each song with its
+   source, licence, format and size, the folder, the total) and clicks **Download N songs**:
+   `freeDownloads.start(picks)` sends `{ entryId, key }` pairs; a key from an older search is refused.
+4. One file at a time: the download folder is created and added as a watched music folder;
+   `NetClient.download` streams the file to a temp name in `<folder>/<artist>/<album>/` (hosts checked before
+   and after redirects, ≤ 1 GiB, 30 s without data ends it); music-metadata must read it as audio of the
+   expected kind; a hard link gives it its final name, never replacing a file, and the temp name goes
+   (D192). Progress reaches the dialog as `freeDownloads:status` (≤ 4 a second); the dialog can be closed,
+   and a toast says when the downloads are done.
+5. The scanner reads the new file (`scanner.paths`). On its delta, or when the scan ends, the placeholder the
+   file was picked for points at the new song (`fillPlaceholders`, by path), and the playlist plays it.
 
 ---
 
@@ -469,6 +493,14 @@ interface ResonanceApi {
     read(trackIds: number[]): Promise<TagFileInfo[]>;                // each file's own tags and stamp, or why not
     write(items: TagWriteItem[]): Promise<TagWriteResult>;           // only what the confirmation step showed
   };
+  freeDownloads: {                                                 // free, legal downloads, after 1.1.0 (D186–D195)
+    search(entryIds: number[], again?: boolean): Promise<FreeSearchResult>;  // placeholders → candidates, no addresses
+    cancelSearch(): Promise<void>;
+    start(picks: FreeDownloadPick[]): Promise<FreeDownloadsStatus>;  // only keys from the latest search
+    cancel(): Promise<void>;  status(): Promise<FreeDownloadsStatus>;  onStatus(cb: (s: FreeDownloadsStatus) => void): Unsubscribe;
+    openPage(key: string, what: 'source' | 'license'): Promise<void>; // the source's page or the licence, in the browser
+    chooseFolder(): Promise<string | null>;  resetFolder(): Promise<string>;  openFolder(): Promise<void>;  // folder set in main only
+  };
   app: {
     version(): Promise<string>;  platform: string;
     showInFolder(trackId: number): Promise<void>;                    // Explorer, file selected
@@ -624,7 +656,8 @@ frames into lines; `toLrc` writes the `.lrc` files saved next to songs.
 
 ### 5.8 Playlist import matching (`shared/core/playlistMatch.ts`, `shared/core/importParsers.ts`)
 Turns an external song list into a local playlist. **Only titles, artists, albums, durations and ISRCs are
-read; Resonance never downloads audio and never calls download tools.**
+read; Resonance never downloads audio from these services and never calls download tools** (D72). Free,
+legal downloads from other sources are a separate feature (§5.12).
 - **Sources** (parsers return `{ title, artist?, album?, durationMs?, isrc?, externalId? }[]` per playlist):
   - Spotify **account-data export** (JSON files from Spotify's privacy "Download your data"; playlist
     name + song/artist/album per item; key names taken from the export's "Read Me First" file, parser
@@ -703,6 +736,27 @@ throttled to 500 ms) to Settings.
 - `clear()` (D170): one transaction deletes the online data and the cover rows nothing uses (no track,
   album, artist or playlist); their files are deleted, and so are files that have no row. `CoverStore.store`
   re-checks that a cover row still exists before reusing a hash it saw earlier.
+
+### 5.12 Free downloads (`shared/freeDownloads.ts`, `main/net/internetArchive.ts`, `main/net/ccmixter.ts`, `main/services/freeDownloads.ts`)
+Songs a playlist is missing, from sources whose licence allows a free download and that need no key
+(D186–D195). Behind **Settings → Online features → Free downloads for missing songs** (default on, nothing
+is sent before a click) and the master switch.
+- **Licences** (`freeLicenseName`): a creativecommons.org licence (BY, BY-SA, BY-NC, BY-ND, BY-NC-SA,
+  BY-NC-ND, Sampling+, NC Sampling+, any version) or public domain (CC0, the mark); the old Sampling licence,
+  other hosts and anything unparseable are refused.
+- **Internet Archive** (D187): only items in `netlabels` (a free licence is required) or `etree` (the Live
+  Music Archive; a stated licence must be free); never `stream_only`, access-restricted, `78rpm`,
+  `georgeblood` or `great78` items, nor private files. Identifiers and file names are checked before they go
+  into a URL (no `..`, no backslashes).
+- **ccMixter** (D188): uploads with a free licence; only audio files hosted on ccMixter itself.
+- **Choice of file** (D189): one per song: the item's own MP3/Ogg/Opus/AAC, then the archive's VBR MP3,
+  other MP3s, Ogg; FLAC last, or first with *Prefer lossless files*. A song uploaded twice keeps the better
+  copy. Shorten, WAV, AIFF and ALAC are never picked.
+- **Matching** (D190): the import matcher; ≥ 0.85, a studio recording and not a part of the song (a
+  cappella, stems, remix…) is ticked; live recordings are labelled.
+- **Saving** (D192): see §2. A download is written under a temp name like Edit tags' copies
+  (`Song.resonance-tmp-1a2b3c4d.mp3`), which the scanner and watcher never index, and deleted on failure and
+  at quit.
 
 ---
 
@@ -797,6 +851,10 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   pick playlists). A summary follows ("42 matched · 5 to review · 3 missing"), then a review screen
   (accept / pick another / ignore). Imported playlists show their source and "42 of 50 available";
   missing songs appear greyed at their position with a "Find in store" menu.
+- **Free downloads** (after 1.1.0, D190): a playlist with songs you don't have shows **Find free
+  downloads**; the dialog searches, lists what it found (licence, source, Live tag, size; other versions in a
+  menu; a count of songs with nothing found), asks to confirm the list and the folder, then shows progress
+  and what failed and why. A placeholder's menu has **Find a free download** above *Find in store*.
 - **Edit tags** (after M7, D178): a two-step dialog. The form shows the file's own tags (an album edit
   shows the shared fields; "Several values" where the songs differ); the confirmation lists every file that
   will change with each change, old → new, and only its button writes.
@@ -843,6 +901,7 @@ resonance/
    ├─ shared/                      # pure TS, no Electron/DOM imports
    │  ├─ ipc/contract.ts           # every channel, request and event type
    │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts  tags.ts (Edit tags: fields, limits, diffs)
+   │  │  freeDownloads.ts (free downloads: types, limits, licences, safe file names)
    │  ├─ core/  queue  shuffle  playClassifier  lrc  filenameParser  artists  normalize  fuzzy  palette  color
    │  │         spectrum  audioFeatures  audioDsp  audioFormats  listenClock  localTime  playlistMatch  importParsers
    │  │         recommender/ affinity  cooccurrence  similarity  kmeans  mixes  radio
@@ -855,8 +914,9 @@ resonance/
    │  ├─ tags/  tagFile.ts (node-taglib-sharp: read, safe write, verification; inside the tags worker)
    │  ├─ services/  folders  watcher  scannerController  settings  playerState  history  stats  analytics  search
    │  │             lyrics  lyricsLocal  feedback  features  recommender  playlists  smartRules  playlistMatcher
-   │  │             enrichment  storage  tagEditor
-   │  ├─ net/  netClient.ts (online switch, queue per host, timeouts, cache)  lrclib.ts  coverArt.ts  lastfm.ts
+   │  │             enrichment  storage  tagEditor  freeDownloads
+   │  ├─ net/  netClient.ts (online switch, queue per host, timeouts, cache, file downloads)  lrclib.ts  coverArt.ts
+   │  │        lastfm.ts  internetArchive.ts  ccmixter.ts
    │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender, playlist matching)  tags.worker.ts
    ├─ preload/  index.ts (window.resonance)  analysis.ts (analysis window only)
    └─ renderer/
@@ -865,6 +925,7 @@ resonance/
          ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
          ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
          ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui  tagEditor
+         │           freeDownloads
          ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
          ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
          │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  common/
@@ -907,6 +968,11 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     scanner; decoded audio MD5 unchanged; cover and ReplayGain kept; no temp file left; stale, read-only,
     open, damaged and unsupported files); `main/services/tagEditor.test.ts` (ids to files, order, one write
     at a time, rescans, leftovers) and `shared/tags.test.ts` (diffs, numbers, several values, temp names).
+  - Free downloads (D195): licences, lengths and safe file names (`shared/freeDownloads.test.ts`); the
+    Internet Archive and ccMixter clients (queries, what is kept and dropped, file choice, a source that is
+    down); `NetClient.download` (streaming, progress, limits, redirects, never overwriting, cancel, idle
+    timeout, Retry-After); the service from search to filled placeholder with a hand-built MP3 (matching,
+    keys only, verification, file names, disk space, cancel), all against in-process fakes.
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
@@ -914,9 +980,10 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
   and scan diffing.
 - `scripts/smoke.mjs` drives the built app end to end (onboarding, library, playback, Now Playing, history,
   lyrics, recommendations, playlists and import, settings, online covers and Last.fm, storage, mini player,
-  Edit tags on a copy of a fixture song, restart: 181 checks). It serves mock LRCLIB, MusicBrainz, Cover Art Archive and Last.fm servers on
-  localhost; their `RESONANCE_*_URL` overrides are honoured only with `RESONANCE_TEST_HOOKS`, so no test
-  reaches a real service. `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
+  Edit tags on a copy of a fixture song, free downloads, restart: 184 checks). It serves mock LRCLIB,
+  MusicBrainz, Cover Art Archive, Last.fm, Internet Archive and ccMixter servers on localhost; their
+  `RESONANCE_*_URL` overrides (and `RESONANCE_DOWNLOADS_DIR`) are honoured only with `RESONANCE_TEST_HOOKS`,
+  so no test reaches a real service. `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
   `scripts/scale.mjs` checks 20k tracks (scan, scroll, search, recommendations, playlists, import), and
   `scripts/screenshots.mjs` retakes the README screenshots.
 - ESLint + Prettier, and `tsc --noEmit` per process project.
@@ -955,3 +1022,4 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | M6 ✓ | analysis window + extractor, recommender worker (+tests), Home mixes, radio/autoplay, smart shuffle, likes/hide |
 | M7 ✓ | playlists + smart playlists + placeholders + M3U8 export (§5.9), **file-based playlist import** (Spotify data, CSV, M3U, text; song lists only, matched to local files; §5.8; account/API import postponed, D161), settings completed (playback, online, desktop, storage), EQ / crossfade / normalisation, mini player, MusicBrainz + Cover Art Archive covers and Last.fm similar artists (§5.10), storage and Clear cache (§5.11), README; NSIS packaging since 0.5.0 |
 | After M7 ✓ | **Edit tags** (stretch goal D50): tags worker with node-taglib-sharp, safe write with verification, two-step dialog with confirmation, forced rescan and playback reload (D175–D184) |
+| After 1.1.0 | **Free downloads** for missing playlist songs: Internet Archive (Netlabels, Live Music Archive) and ccMixter clients, licence rules, streamed downloads with verification, confirmation dialog, download folder as a music folder (§5.12, D186–D195) |

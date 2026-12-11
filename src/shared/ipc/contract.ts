@@ -1,5 +1,6 @@
 import type { AnalysisStatus } from '../analysis'
 import type { ClearCacheResult, OnlineStatus, StorageUsage } from '../online'
+import type { FreeDownloadPick, FreeDownloadsStatus, FreeSearchResult } from '../freeDownloads'
 import type {
   AlbumRow,
   ArtistRow,
@@ -111,6 +112,15 @@ export interface InvokeContract {
   'window:isMini': [[], boolean]
   'tags:read': [[trackIds: number[]], TagFileInfo[]]
   'tags:write': [[items: TagWriteItem[]], TagWriteResult]
+  'freeDownloads:search': [[entryIds: number[], again: boolean], FreeSearchResult]
+  'freeDownloads:cancelSearch': [[], void]
+  'freeDownloads:start': [[picks: FreeDownloadPick[]], FreeDownloadsStatus]
+  'freeDownloads:cancel': [[], void]
+  'freeDownloads:status': [[], FreeDownloadsStatus]
+  'freeDownloads:openPage': [[key: string, what: 'source' | 'license'], void]
+  'freeDownloads:chooseFolder': [[], string | null]
+  'freeDownloads:resetFolder': [[], string]
+  'freeDownloads:openFolder': [[], void]
 }
 
 /** Events (main → renderer). */
@@ -133,6 +143,8 @@ export interface EventContract {
   'online:status': OnlineStatus
   /** the window became the mini player, or the full window again */
   'window:mini': boolean
+  /** free downloads: search or download progress (at most four times a second) */
+  'freeDownloads:status': FreeDownloadsStatus
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -271,5 +283,23 @@ export interface ResonanceApi {
     read(trackIds: number[]): Promise<TagFileInfo[]>
     /** write confirmed changes; written files are scanned again */
     write(items: TagWriteItem[]): Promise<TagWriteResult>
+  }
+  /** Free, legal downloads for playlist placeholders (D186): only what the user confirmed */
+  freeDownloads: {
+    /** look for these placeholders on the free sources (nothing is downloaded) */
+    search(entryIds: number[], again?: boolean): Promise<FreeSearchResult>
+    cancelSearch(): Promise<void>
+    /** download what the user confirmed (keys from the latest search) */
+    start(picks: FreeDownloadPick[]): Promise<FreeDownloadsStatus>
+    cancel(): Promise<void>
+    status(): Promise<FreeDownloadsStatus>
+    onStatus(cb: (s: FreeDownloadsStatus) => void): Unsubscribe
+    /** a candidate's page on its source, or its licence, in the browser */
+    openPage(key: string, what: 'source' | 'license'): Promise<void>
+    /** pick the download folder (a folder dialog); null when cancelled */
+    chooseFolder(): Promise<string | null>
+    /** back to "Resonance Downloads" in the Music folder */
+    resetFolder(): Promise<string>
+    openFolder(): Promise<void>
   }
 }

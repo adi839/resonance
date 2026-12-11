@@ -26,6 +26,12 @@ export interface Settings {
     coverArt: boolean
     lastfmApiKey: string
     contactUrl: string
+    /** offer free, legal downloads for songs missing from playlists (D186) */
+    freeDownloads: boolean
+    /** where they are saved; '' = "Resonance Downloads" in the Music folder. Set only through the folder dialog. */
+    downloadFolder: string
+    /** prefer FLAC when a source has it (much bigger files) */
+    losslessDownloads: boolean
   }
   history: { paused: boolean }
   lyrics: { saveLrcFiles: boolean }
@@ -57,7 +63,16 @@ export const DEFAULT_SETTINGS: Settings = {
   autoplay: true,
   smartShuffle: true,
   audioAnalysis: true,
-  online: { enabled: true, lyrics: true, coverArt: true, lastfmApiKey: '', contactUrl: '' },
+  online: {
+    enabled: true,
+    lyrics: true,
+    coverArt: true,
+    lastfmApiKey: '',
+    contactUrl: '',
+    freeDownloads: true,
+    downloadFolder: '',
+    losslessDownloads: false
+  },
   history: { paused: false },
   lyrics: { saveLrcFiles: false },
   ui: {

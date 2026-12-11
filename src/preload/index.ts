@@ -124,6 +124,18 @@ const api: ResonanceApi = {
   tags: {
     read: (trackIds) => invoke('tags:read', trackIds),
     write: (items) => invoke('tags:write', items)
+  },
+  freeDownloads: {
+    search: (entryIds, again = false) => invoke('freeDownloads:search', entryIds, again),
+    cancelSearch: () => invoke('freeDownloads:cancelSearch'),
+    start: (picks) => invoke('freeDownloads:start', picks),
+    cancel: () => invoke('freeDownloads:cancel'),
+    status: () => invoke('freeDownloads:status'),
+    onStatus: (cb) => on('freeDownloads:status', cb),
+    openPage: (key, what) => invoke('freeDownloads:openPage', key, what),
+    chooseFolder: () => invoke('freeDownloads:chooseFolder'),
+    resetFolder: () => invoke('freeDownloads:resetFolder'),
+    openFolder: () => invoke('freeDownloads:openFolder')
   }
 }
 

@@ -25,6 +25,8 @@ import type { EnrichmentService } from '../services/enrichment'
 import type { StorageService } from '../services/storage'
 import type { MiniPlayer } from '../miniPlayer'
 import type { TagEditorService } from '../services/tagEditor'
+import type { FreeDownloadService } from '../services/freeDownloads'
+import { FREE_MAX_DOWNLOADS, FREE_MAX_SEARCH, type FreeDownloadPick } from '@shared/freeDownloads'
 import { TAG_MAX_FILES, type TagWriteItem } from '@shared/tags'
 import { ImportFormatError, parsePlaylistFile } from '@shared/core/importParsers'
 import {
@@ -107,6 +109,8 @@ export interface IpcDeps {
   mini: MiniPlayer
   /** Edit tags (D175) */
   tags: TagEditorService
+  /** free, legal downloads for placeholders (D186) */
+  freeDownloads: FreeDownloadService
 }
 
 const none = z.tuple([])
@@ -116,7 +120,11 @@ const int = z.number().int()
  * Test hooks (scripts/smoke.mjs): when set, exports go to this folder and file pickers return these files,
  * without dialogs.
  */
-export const testHooks: { exportDir: string | null; openFiles: string[] | null } = { exportDir: null, openFiles: null }
+export const testHooks: { exportDir: string | null; openFiles: string[] | null; pickFolder: string | null } = {
+  exportDir: null,
+  openFiles: null,
+  pickFolder: null
+}
 
 /** Files picked in an open dialog (or the test hook's). */
 async function pickFiles(title: string, filters: Electron.FileFilter[], multi: boolean): Promise<string[]> {
@@ -178,7 +186,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags } = deps
+  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags, freeDownloads } = deps
   registerPlaylistIpc(deps)
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
@@ -223,9 +231,16 @@ export function registerIpc(deps: IpcDeps): void {
   })
 
   handle('settings:get', none, () => settings.get())
-  handle('settings:set', z.tuple([z.record(z.string(), z.unknown())]), (patch) =>
-    settings.set(patch as DeepPartial<Settings>)
-  )
+  handle('settings:set', z.tuple([z.record(z.string(), z.unknown())]), (patch) => {
+    // the download folder becomes a music folder that files are written into: it is set only through its
+    // folder dialog (freeDownloads:chooseFolder), never from a patch
+    const online = patch.online
+    if (online && typeof online === 'object' && !Array.isArray(online) && 'downloadFolder' in online) {
+      const { downloadFolder: _ignored, ...rest } = online as Record<string, unknown>
+      patch = { ...patch, online: rest }
+    }
+    return settings.set(patch as DeepPartial<Settings>)
+  })
 
   handle('player:loadState', none, () => playerState.load())
   handle('player:saveState', z.tuple([playerSaveSchema]), (state) => playerState.save(state as PlayerSave))
@@ -287,6 +302,48 @@ export function registerIpc(deps: IpcDeps): void {
   // Edit tags (D175): reads and writes happen in the tags worker; a write is only what the user confirmed
   handle('tags:read', z.tuple([z.array(int.positive()).min(1).max(TAG_MAX_FILES)]), (ids) => tags.read(ids))
   handle('tags:write', z.tuple([tagWriteSchema]), (items) => tags.write(items as TagWriteItem[]))
+
+  // free, legal downloads (D186–D195): addresses never come from here, only placeholder ids and the keys
+  // of the latest search
+  handle('freeDownloads:search', z.tuple([z.array(int.positive()).min(1).max(FREE_MAX_SEARCH), z.boolean()]), (ids, again) =>
+    freeDownloads.search(ids, again)
+  )
+  handle('freeDownloads:cancelSearch', none, () => freeDownloads.cancelSearch())
+  handle(
+    'freeDownloads:start',
+    z.tuple([z.array(z.object({ entryId: int.positive(), key: z.string().min(1).max(500) })).min(1).max(FREE_MAX_DOWNLOADS)]),
+    (picks) => freeDownloads.start(picks as FreeDownloadPick[])
+  )
+  handle('freeDownloads:cancel', none, () => freeDownloads.cancel())
+  handle('freeDownloads:status', none, () => freeDownloads.status())
+  handle('freeDownloads:openPage', z.tuple([z.string().min(1).max(500), z.enum(['source', 'license'])]), async (key, what) => {
+    const url = freeDownloads.pageOf(key, what)
+    if (url) await shell.openExternal(url)
+  })
+  handle('freeDownloads:chooseFolder', none, async () => {
+    let picked: string | null = testHooks.pickFolder
+    if (!picked) {
+      const win = appWindow()
+      const opts: Electron.OpenDialogOptions = {
+        title: 'Choose where free downloads are saved',
+        defaultPath: freeDownloads.status().folder,
+        properties: ['openDirectory', 'createDirectory']
+      }
+      const res = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
+      picked = res.canceled || !res.filePaths.length ? null : res.filePaths[0]
+    }
+    if (!picked || !isAbsolute(picked)) return null
+    settings.set({ online: { downloadFolder: resolve(picked) } })
+    return freeDownloads.status().folder
+  })
+  handle('freeDownloads:resetFolder', none, () => {
+    settings.set({ online: { downloadFolder: '' } })
+    return freeDownloads.status().folder
+  })
+  handle('freeDownloads:openFolder', none, async () => {
+    const dir = freeDownloads.status().folder
+    if (await stat(dir).then((s) => s.isDirectory(), () => false)) await shell.openPath(dir)
+  })
 }
 
 const ruleSchema = z.object({

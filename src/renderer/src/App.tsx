@@ -5,6 +5,7 @@ import { createHashRouter, RouterProvider, useLocation, useNavigate, useOutlet }
 import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { PlaylistDialogs } from './components/playlists/PlaylistDialogs'
 import { TagEditorDialog } from './components/tags/TagEditorDialog'
+import { FreeDownloadsDialog } from './components/playlists/FreeDownloadsDialog'
 import { MiniPlayer } from './components/mini/MiniPlayer'
 import { PlaylistPage } from './pages/PlaylistPage'
 import { Toaster } from './components/common/Toaster'
@@ -234,6 +235,7 @@ function Shell() {
       <ShortcutsSheet />
       <PlaylistDialogs />
       <TagEditorDialog />
+      <FreeDownloadsDialog />
       <Toaster />
     </div>
   )

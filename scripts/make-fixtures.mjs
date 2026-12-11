@@ -4,7 +4,8 @@
  * Covers every case the scanner has to handle: each container/codec, embedded vs folder art,
  * multi-disc, compilations without an album artist, "feat." credits, band names with "&",
  * diacritics, ReplayGain tags, WAV RIFF INFO, untagged files (filename fallback), ALAC (unplayable)
- * and a sidecar .lrc with word timing (lyrics).
+ * and a sidecar .lrc with word timing (lyrics). Also fixtures/online: a song the smoke test's mock Internet
+ * Archive serves as a free download (outside the library).
  *
  *   node scripts/make-fixtures.mjs            # build fixtures/library (skips files that exist)
  *   node scripts/make-fixtures.mjs --clean    # rebuild from scratch
@@ -25,6 +26,7 @@ const bulk = bulkIdx >= 0 ? Number(args[bulkIdx + 1] ?? 500) : 0
 if (args.includes('--clean')) {
   rmSync(outDir, { recursive: true, force: true })
   rmSync(join(root, 'fixtures', 'bulk'), { recursive: true, force: true })
+  rmSync(join(root, 'fixtures', 'online'), { recursive: true, force: true })
 }
 mkdirSync(outDir, { recursive: true })
 mkdirSync(cacheDir, { recursive: true })
@@ -213,6 +215,14 @@ async function main() {
 
   // 10. Sidecar lyrics (not an audio file: library counts stay the same). Original words, written for the tests.
   writeIfChanged('Aurelia Vance/Glass Gardens/CD1/1-Moss.lrc', MOSS_LRC)
+
+  // 11. A song "shared for free" (free downloads, D186), served by the smoke test's mock Internet Archive.
+  //     Outside the library: library counts stay the same.
+  const freeSong = join(root, 'fixtures', 'online', 'Free Signal - Open Road.mp3')
+  if (!existsSync(freeSong)) {
+    mkdirSync(dirname(freeSong), { recursive: true })
+    await ffmpeg([...tone(77, 30), ...CODECS.mp3.a, ...meta({ title: 'Open Road', artist: 'Free Signal', album: 'Netlabel Sampler', date: '2019', genre: 'Electronic' }), freeSong])
+  }
 
   if (bulk > 0) await makeBulk(bulk)
 }

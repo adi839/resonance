@@ -22,14 +22,19 @@ const library = join(root, 'fixtures', 'library')
 const outDir = join(root, '.test-data', 'smoke')
 const profile = join(root, '.test-data', 'profile')
 const onboardingProfile = join(root, '.test-data', 'profile-onboarding')
+// free downloads (D186) go here instead of the Music folder; the song comes from fixtures/online
+const downloadsDir = join(root, '.test-data', 'free-downloads')
+const freeSong = join(root, 'fixtures', 'online', 'Free Signal - Open Road.mp3')
 
 if (packagedExe ? !existsSync(packagedExe) : !existsSync(join(root, 'out', 'main', 'index.js'))) throw new Error(packagedExe ? `No such file: ${packagedExe}` : 'Run `npm run build` first')
 if (!existsSync(library)) throw new Error('Run `npm run fixtures` first')
+if (!existsSync(freeSong)) throw new Error('Run `npm run fixtures` again: it now also makes fixtures/online')
 
 rmSync(outDir, { recursive: true, force: true })
 rmSync(join(library, 'Tag Edit Test'), { recursive: true, force: true }) // left by an interrupted run
 rmSync(profile, { recursive: true, force: true })
 rmSync(onboardingProfile, { recursive: true, force: true })
+rmSync(downloadsDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
 const report = { checks: [], console: [], data: {} }
@@ -107,6 +112,49 @@ const onlineMock = createServer((req, res) => {
 })
 await new Promise((r) => onlineMock.listen(0, '127.0.0.1', r))
 const onlineUrl = `http://127.0.0.1:${onlineMock.address().port}`
+/* Mock Internet Archive and ccMixter (free downloads, D186): a netlabel release by Free Signal, nothing else */
+const freeHits = []
+const freeMock = createServer((req, res) => {
+  const u = new URL(req.url, 'http://mock')
+  freeHits.push({ path: u.pathname, q: Object.fromEntries(u.searchParams), ua: req.headers['user-agent'] })
+  const json = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  if (u.pathname === '/ia/advancedsearch.php') {
+    const q = u.searchParams.get('q') ?? ''
+    const docs = q.includes('creator:(free AND signal)')
+      ? [
+          { identifier: 'fs-sampler', title: 'Netlabel Sampler', creator: 'Free Signal', collection: ['netlabels'], licenseurl: 'http://creativecommons.org/licenses/by/4.0/' },
+          // stream-only: never offered
+          { identifier: 'fs-stream', title: 'Free Signal Live', creator: 'Free Signal', collection: ['etree', 'stream_only'] }
+        ]
+      : []
+    return json(200, { responseHeader: { status: 0 }, response: { numFound: docs.length, start: 0, docs } })
+  }
+  if (u.pathname === '/ia/metadata/fs-sampler/files') {
+    const size = readFileSync(freeSong).length
+    return json(200, {
+      result: [
+        { name: 'Free_Signal_-_Open_Road.mp3', source: 'original', format: 'VBR MP3', title: 'Open Road', creator: 'Free Signal', album: 'Netlabel Sampler', length: '30.0', size: String(size) },
+        { name: 'fs-sampler.png', source: 'original', format: 'PNG' }
+      ]
+    })
+  }
+  if (u.pathname === '/ia/download/fs-sampler/Free_Signal_-_Open_Road.mp3') {
+    const data = readFileSync(freeSong)
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': data.length })
+    return res.end(data)
+  }
+  if (u.pathname === '/cc/api/query') {
+    // ccMixter answers JSON as text/plain
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    return res.end('[]')
+  }
+  json(404, {})
+})
+await new Promise((r) => freeMock.listen(0, '127.0.0.1', r))
+const freeUrl = `http://127.0.0.1:${freeMock.address().port}`
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -127,7 +175,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -1289,6 +1337,62 @@ await sleep(500)
 await shot(win, '51-library-playlists')
 report.data.playlists = await plApi((api) => api.list().then((l) => l.map((p) => `${p.name}: ${p.trackCount}${p.missingCount ? ` +${p.missingCount} missing` : ''}`)))
 
+/* ───────── 3i½. Free downloads for placeholders (D186–D195), from the mock Internet Archive ───────── */
+{
+  const [freePl] = await plApi(
+    (api, [items]) => api.importCommit([{ name: 'Free finds', source: 'text', items, trackIds: items.map(() => null) }]),
+    [
+      { title: 'Open Road', artist: 'Free Signal', album: 'Netlabel Sampler', durationMs: 30_000, isrc: null },
+      { title: 'Famous Hit', artist: 'Big Label Star', album: null, durationMs: 200_000, isrc: null }
+    ]
+  )
+  await go(win, `#/playlist/${freePl}`)
+  await win.getByTestId('find-free-downloads').click()
+  await win.getByTestId('free-list').waitFor({ timeout: 15000 }).catch(() => {})
+  await sleep(300)
+  const rows = await win.locator('[data-testid="free-match"]').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ')))
+  const ticked = await win.locator('[data-testid="free-pick"]').evaluateAll((els) => els.map((e) => e.checked))
+  const notFound = await win.getByTestId('free-not-found').innerText().catch(() => '')
+  const downloads = () => freeHits.filter((h) => h.path.startsWith('/ia/download/')).length
+  const asked = freeHits.filter((h) => h.path === '/ia/advancedsearch.php').map((h) => h.q.q)
+  check(
+    'free downloads find a placeholder’s song on a free source, with its licence; only artist and title are sent',
+    rows.length === 1 && /Open Road/.test(rows[0]) && /CC BY 4\.0/.test(rows[0]) && /Internet Archive/.test(rows[0]) && ticked[0] === true && /1 more song/.test(notFound) && asked.length === 2 && asked.every((q) => /^collection:\(netlabels OR etree\) AND mediatype:audio AND creator:\(/.test(q)) && freeHits.every((h) => h.ua?.startsWith('Resonance/')),
+    { rows, ticked, notFound, asked }
+  )
+  await shot(win, '51b-free-downloads')
+  await win.getByTestId('free-review').click()
+  await win.getByTestId('free-confirm').waitFor({ timeout: 3000 }).catch(() => {})
+  const confirmItems = await win.locator('[data-testid="free-confirm-item"]').count()
+  const folderShown = await win.getByTestId('free-folder').innerText().catch(() => '')
+  check('nothing downloads before the confirmation, which lists each song and the folder', downloads() === 0 && confirmItems === 1 && folderShown === downloadsDir, { confirmItems, folderShown, downloads: downloads() })
+  await win.getByTestId('free-download').click()
+  await win.getByTestId('free-done').waitFor({ timeout: 20000 }).catch(() => {})
+  const doneText = await win.getByTestId('free-done').innerText().catch(() => '')
+  const freeFile = join(downloadsDir, 'Free Signal', 'Netlabel Sampler', 'Open Road.mp3')
+  const freeFilled = await until(async () => {
+    const r = await mainDb("SELECT t.path, t.title FROM playlist_entries e JOIN tracks t ON t.id = e.track_id WHERE e.playlist_id = ? AND e.title = 'Open Road' AND t.missing = 0", freePl)
+    return r[0] ?? null
+  }, 20000, 400)
+  const dlFolder = await mainDb('SELECT id, path FROM folders WHERE enabled = 1 AND path = ?', downloadsDir)
+  const left = existsSync(dirname(freeFile)) ? readdirSync(dirname(freeFile)) : []
+  check(
+    'a confirmed free download is checked, saved in the download folder (a music folder now) and fills the placeholder',
+    /Downloaded 1 song/.test(doneText) && downloads() === 1 && freeFilled?.path === freeFile && freeFilled?.title === 'Open Road' && dlFolder.length === 1 && left.length === 1 && readFileSync(freeFile).equals(readFileSync(freeSong)),
+    { doneText: doneText.replace(/\s+/g, ' '), freeFilled, dlFolder, left }
+  )
+  await shot(win, '51c-free-downloads-done')
+  await win.getByTestId('free-close').click()
+  // leave things as they were: later checks count playlists, folders and songs
+  await plApi((api, [id]) => api.delete(id), freePl)
+  if (dlFolder[0]) await win.evaluate((id) => window.resonance.folders.remove(id), dlFolder[0].id)
+  try {
+    rmSync(downloadsDir, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    // still watched for a moment: the next run removes it
+  }
+}
+
 /* ───────── 3j. M7: online covers and Last.fm, storage, desktop settings ───────── */
 const online = () => app.evaluate(async () => {
   await globalThis.__resonance.enrichment.whenIdle()
@@ -1578,6 +1682,7 @@ await Promise.race([closed, sleep(10000)])
 }
 
 lrclib.close()
+freeMock.close()
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 console.log(`\n${report.checks.length - failed}/${report.checks.length} checks passed — screenshots in .test-data/smoke`)
 process.exit(failed ? 1 : 0)

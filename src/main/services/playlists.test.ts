@@ -88,6 +88,11 @@ describe('PlaylistService', () => {
     let detail = svc.get(pid)!
     expect(detail).toMatchObject({ name: 'From Spotify', source: 'spotify', trackCount: 1, missingCount: 1 })
     expect(detail.entries[1]).toMatchObject({ trackId: null, title: 'Midnight City', artist: 'M83', durationMs: 243_000 })
+    // free downloads look up only placeholders, in the order asked (D186)
+    expect(svc.placeholders([detail.entries[1].id, detail.entries[0].id, 999_999])).toEqual([
+      { entryId: detail.entries[1].id, title: 'Midnight City', artist: 'M83', album: 'Hurry Up', durationMs: 243_000, isrc: null }
+    ])
+    expect(svc.placeholders([])).toEqual([])
     const m83 = t.track('Midnight City', 'M83', null)
     expect(svc.fillPlaceholders([[detail.entries[1].id, m83], [detail.entries[0].id, ids.a]])).toBe(1)
     detail = svc.get(pid)!

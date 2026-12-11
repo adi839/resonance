@@ -49,7 +49,14 @@ Updating is the same as installing: run the newer installer over the old version
 - **Import playlists** from Spotify, YouTube Music and other players: Resonance reads the **song list** and
   matches it to the files you already have. Songs you don't have stay in the playlist as placeholders, fill
   in by themselves when the file shows up in your music folders, and *Find in store* searches Bandcamp,
-  Qobuz, 7digital, Apple Music or Amazon Music for them. **Resonance never downloads music.**
+  Qobuz, 7digital, Apple Music or Amazon Music for them. **Resonance never downloads from Spotify, YouTube
+  or other streaming services.**
+- **Free downloads for missing songs**: on a playlist with songs you don't have, **Find free downloads**
+  looks for the ones their artists share for free, on the [Internet Archive](https://archive.org)
+  (Creative Commons netlabel releases and concerts bands allow taping) and [ccMixter](https://ccmixter.org).
+  No account or key. You see each song with its source, licence and size, and nothing downloads until you
+  confirm. The files go to a folder you choose (`Music\Resonance Downloads` by default), which becomes one of
+  your music folders, and the playlist fills in. Most songs from big labels aren't shared this way.
 - **Looks**: colours taken from the album art, full-screen Now Playing with a subtle visualizer, smooth
   animations, dark and light themes. Press **?** for keyboard shortcuts.
 - **Search**: instant, typo-tolerant search across songs, albums, artists, genres, playlists and **lyrics**.
@@ -65,9 +72,9 @@ Updating is the same as installing: run the newer installer over the old version
   the heart or **L**; hide songs or artists from recommendations. Resonance listens to your songs in the
   background (tempo, key, sound) so recommendations match how music feels; all of it runs on your computer.
 - **Optional online extras** (Settings → Online features): lyrics from LRCLIB, missing album covers from
-  MusicBrainz and the Cover Art Archive, and similar artists and tags from Last.fm with your own free API
-  key, which make recommendations better. **Settings → Storage** shows what Resonance keeps on disk and
-  clears the cache.
+  MusicBrainz and the Cover Art Archive, similar artists and tags from Last.fm with your own free API
+  key, which make recommendations better, and free downloads for missing playlist songs.
+  **Settings → Storage** shows what Resonance keeps on disk and clears the cache.
 
 ### Importing a playlist
 
@@ -88,11 +95,14 @@ never touches the network. When they are on, only what a lookup needs is sent:
 
 - lyrics: a song's title, artist, album and length, to LRCLIB;
 - album covers: the album's title and artist, to MusicBrainz, then the Cover Art Archive for the picture;
-- Last.fm (only if you enter an API key): artist names.
+- Last.fm (only if you enter an API key): artist names;
+- free downloads (only when you click *Find free downloads*): the artist and title of the playlist's missing
+  songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them.
 
 If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
 apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified,
-except when you use **Edit tags** and confirm the changes it lists.
+except when you use **Edit tags** and confirm the changes it lists. Free downloads only add new files to
+their own folder, after you confirm the list; they never replace a file.
 
 ## Build from source
 
