@@ -352,7 +352,7 @@ export function registerIpc(deps: IpcDeps): void {
 
   // Listen online (D196–D199): the renderer only learns the home page; pages leave the view only to the
   // browser, and only YouTube's own
-  handle('listen:home', none, () => listen.home)
+  handle('listen:homes', none, () => listen.homes)
   handle('listen:openInBrowser', z.tuple([z.string().min(1).max(2000)]), (url) => listen.openInBrowser(url))
   handle('listen:clearData', none, () => listen.clearData())
 }

@@ -140,7 +140,7 @@ const api: ResonanceApi = {
     openFolder: () => invoke('freeDownloads:openFolder')
   },
   listen: {
-    home: () => invoke('listen:home'),
+    homes: () => invoke('listen:homes'),
     openInBrowser: (url) => invoke('listen:openInBrowser', url),
     clearData: () => invoke('listen:clearData')
   }

@@ -160,6 +160,11 @@ const freeUrl = `http://127.0.0.1:${freeMock.address().port}`
 const ytmPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
 <body style="background:#111;color:#eee;font:16px sans-serif;margin:0"><ytmusic-nav-bar style="display:flex;height:64px">Top bar</ytmusic-nav-bar>
 <div style="padding:24px">${body}</div></body></html>`
+/* …and a stand-in for Spotify's narrow layout (D204): its top bar, bottom tabs and search box, and a play button */
+const spotifyPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
+<body style="background:#121212;color:#eee;font:16px sans-serif;margin:0"><div data-testid="entity-view-top-bar" style="height:56px">Spotify top bar</div>
+<div style="padding:24px">${body}</div>
+<div style="position:fixed;bottom:0;left:0;right:0"><div data-testid="bottom-tab-navigation" style="height:70px">Home Search Your Library Premium</div></div></body></html>`
 const ytmMock = createServer((req, res) => {
   const u = new URL(req.url, 'http://mock')
   if (u.pathname === '/ytm/song.mp3') {
@@ -167,7 +172,16 @@ const ytmMock = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': data.length })
     return res.end(data)
   }
-  res.writeHead(u.pathname.startsWith('/ytm') ? 200 : 404, { 'content-type': 'text/html' })
+  res.writeHead(u.pathname.startsWith('/ytm') || u.pathname.startsWith('/spotify') ? 200 : 404, { 'content-type': 'text/html' })
+  const spotifySearch = /^\/spotify\/search\/results\/([^/]+)$/.exec(u.pathname)
+  if (spotifySearch) {
+    const q = decodeURIComponent(spotifySearch[1]).replace(/[<>&"]/g, '')
+    return res.end(spotifyPage('Search', `<div data-testid="search-page"><div><div><input data-testid="search-input" value="${q}"></div></div><h1 id="q">Results for ${q}</h1></div>`))
+  }
+  if (u.pathname === '/spotify/') {
+    return res.end(spotifyPage('Mock Spotify', `<h1>Mock Spotify home</h1><audio id="a" src="/ytm/song.mp3"></audio>
+      <button data-testid="control-button-playpause" onclick="window.clicks = (window.clicks || 0) + 1; const a = document.getElementById('a'); a.paused ? a.play() : a.pause()">Play</button>`))
+  }
   if (u.pathname === '/ytm/search') {
     return res.end(ytmPage('Search', `<h1 id="q">Results for ${(u.searchParams.get('q') ?? '').replace(/[<>&]/g, '')}</h1><audio id="a" src="/ytm/song.mp3" controls></audio>`))
   }
@@ -179,6 +193,7 @@ const ytmMock = createServer((req, res) => {
 })
 await new Promise((r) => ytmMock.listen(0, '127.0.0.1', r))
 const ytmHome = `http://127.0.0.1:${ytmMock.address().port}/ytm/`
+const spotifyHome = `http://127.0.0.1:${ytmMock.address().port}/spotify/`
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -199,7 +214,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, RESONANCE_LISTEN_SPOTIFY_URL: spotifyHome, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -1731,6 +1746,36 @@ if (tagRow) {
   await go(win, '#/search?q=zzqqxx')
   check('no results in the library: a Search online button', await win.getByTestId('search-online-empty').isVisible().catch(() => false))
 
+  // the switch (D204): Spotify's pages in the same panel (here, a second local mock), the same words searched there
+  const pressed = () => win.evaluate(() => ['youtube', 'spotify'].map((s) => document.querySelector(`[data-testid="listen-service-${s}"]`)?.getAttribute('aria-pressed')))
+  const firstPressed = await pressed()
+  await win.getByTestId('listen-service-spotify').click()
+  const onSpotify = await urlHas('/spotify/search/results/aurelia', 6000)
+  await sleep(600)
+  const chosen = await win.evaluate(async () => (await window.resonance.settings.get()).online.listenService)
+  const nowPressed = await pressed()
+  check('the switch: YouTube Music first; Spotify searches the same words on Spotify, in the same panel, and is remembered', firstPressed.join() === 'true,false' && onSpotify && chosen === 'spotify' && nowPressed.join() === 'false,true', { firstPressed, nowPressed, url: await viewUrl(), chosen })
+  const spInside = await guest("JSON.stringify({ tabs: getComputedStyle(document.querySelector('[data-testid=bottom-tab-navigation]')).display, box: document.querySelector('[data-testid=search-input]').offsetParent === null, top: getComputedStyle(document.querySelector('[data-testid=entity-view-top-bar]')).display })")
+  check('on Spotify’s pages its own tabs and search box are hidden (the panel’s stand in); its top bar stays', spInside === JSON.stringify({ tabs: 'none', box: true, top: 'block' }), spInside)
+  const spNote = await win.getByTestId('listen-note').textContent()
+  const sentBefore = (await external()).length
+  await win.getByTestId('listen-play-browser').click()
+  await sleep(500)
+  const spSent = (await external()).slice(sentBefore)
+  check('Spotify’s note says its songs play in the browser, and its link opens the same search there', /browser/.test(spNote) && spSent.length === 1 && spSent[0] === `${spotifyHome}search/results/aurelia`, { spNote, spSent })
+  await win.getByTestId('listen-home').click()
+  const spHome = await until(async () => (await viewUrl()) === spotifyHome, 5000)
+  await sleep(500)
+  await muteView()
+  await guest('document.getElementById("a").play()')
+  await sleep(700)
+  await send({ type: 'toggle', key: true })
+  await sleep(700)
+  const spKey = await guest('JSON.stringify({ clicks: window.clicks || 0, paused: document.getElementById("a").paused })')
+  check('Home shows Spotify’s home page; a media key presses Spotify’s own play button', !!spHome && spKey === JSON.stringify({ clicks: 1, paused: true }), { url: await viewUrl(), spKey })
+  await win.getByTestId('listen-service-youtube').click()
+  check('back to YouTube Music: the same search there', await urlHas('/ytm/search?q=aurelia', 6000), await viewUrl())
+
   // dialogs and menus sit above the view
   await win.locator('[data-testid="listen-panel"] h2').click()
   await win.keyboard.press('?')
@@ -1746,8 +1791,10 @@ if (tagRow) {
 
   // its own switch, and online services: off, the view and its buttons go
   await win.evaluate(() => window.resonance.settings.set({ online: { listenOnline: false } }))
-  await sleep(800)
-  const gone = await win.evaluate(() => ['webview', '[data-testid="sidebar-listen"]', '[data-testid="listen-panel"]', '[data-testid="listen-toggle"]'].every((s) => !document.querySelector(s)))
+  const listenParts = () => win.evaluate(() => ['webview', '[data-testid="sidebar-listen"]', '[data-testid="listen-panel"]', '[data-testid="listen-toggle"]'].filter((s) => !!document.querySelector(s)))
+  await until(async () => (await listenParts()).length === 0, 4000)
+  const left = await listenParts()
+  const gone = left.length === 0
   await win.evaluate(() => window.resonance.settings.set({ online: { listenOnline: true } }))
   await sleep(800)
   const backAtStart = await win.evaluate(() => !!document.querySelector('[data-testid="listen-start"]') && !document.querySelector('webview'))
@@ -1755,7 +1802,11 @@ if (tagRow) {
   await sleep(800)
   const offline = await win.evaluate(() => !document.querySelector('webview') && !document.querySelector('[data-testid="listen-toggle"]'))
   await win.evaluate(() => window.resonance.settings.set({ online: { enabled: true } }))
-  check('switched off (or online services off): no view, no panel, no buttons; on again: the search box', gone && backAtStart && offline, { gone, backAtStart, offline })
+  check('switched off (or online services off): no view, no panel, no buttons; on again: the search box', gone && backAtStart && offline, { left, backAtStart, offline })
+  await win.getByTestId('listen-service-spotify').click()
+  await sleep(600)
+  const quiet = await win.evaluate(() => ({ view: !!document.querySelector('webview'), start: !!document.querySelector('[data-testid="listen-start"]'), ph: document.querySelector('[data-testid="listen-search"]')?.getAttribute('placeholder') }))
+  check('at its search box (nothing shown yet) the switch loads nothing; the box names the service', !quiet.view && quiet.start && quiet.ph === 'Search Spotify', quiet)
   await win.evaluate(() => window.resonance.settings.set({ ui: { rightPanel: null } }))
   await sleep(300)
 }
@@ -1856,6 +1907,8 @@ await Promise.race([closed, sleep(10000)])
   await win2.getByTestId('listen-start').waitFor({ timeout: 5000 }).catch(() => {})
   const recent2 = await win2.getByTestId('listen-recent').allTextContents().catch(() => [])
   check('Listen online starts at its search box after a restart, with the last searches', !(await win2.$('webview')) && recent2.join('|') === 'aurelia|Ian Amuly', recent2)
+  const service2 = await win2.evaluate(() => document.querySelector('[data-testid="listen-service-spotify"]')?.getAttribute('aria-pressed'))
+  check('…on the service picked last (Spotify)', service2 === 'true', service2)
   await win2.getByTestId('listen-close').click()
   await shot(win2, '15-restored')
   const quitEv = await app2.evaluate(() => globalThis.__resonance.db.prepare('SELECT * FROM play_events ORDER BY id DESC LIMIT 1').get())

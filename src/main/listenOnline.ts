@@ -1,5 +1,5 @@
 import { app, session, type WebContents } from 'electron'
-import { isListenPage, isServicePage, isWebUrl, LISTEN_PARTITION } from '@shared/listenOnline'
+import { isListenPage, isWebUrl, LISTEN_PARTITION, serviceOfPage, type ListenHomes, type ListenService } from '@shared/listenOnline'
 
 /**
  * Just the music (D200): in the panel, YouTube Music's own top bar (logo, its search box, account) and its
@@ -20,9 +20,23 @@ html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(255, 255
 ytmusic-chip-cloud-renderer #chips { scrollbar-width: none !important; }
 `
 
+/**
+ * The same for Spotify (D204), whose narrow layout the panel always gets: its bottom tabs (Home, Search, Your
+ * Library, Premium) and the search box of its search page are hidden, as the panel's own buttons and search
+ * box stand in for them; its top bar (sign-in) and its results, photos and filters stay. Looks only.
+ */
+export const SPOTIFY_STYLE = `
+[data-testid="bottom-tab-navigation"] { display: none !important; }
+[data-testid="search-page"] div:has(> div > input[data-testid="search-input"]) { display: none !important; }
+html, body { overflow-x: hidden !important; }
+html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(255, 255, 255, 0.22) transparent !important; }
+`
+
+const STYLES: Record<ListenService, string> = { youtube: LISTEN_STYLE, spotify: SPOTIFY_STYLE }
+
 export interface ListenOnlineDeps {
-  /** YouTube Music's address (a local mock in tests); null when listening online isn't available */
-  home: string | null
+  /** the services' home pages (local mocks in tests); null when listening online isn't available */
+  homes: ListenHomes | null
   /** online services and the Listen online switch are on */
   allowed: () => boolean
   /** hand a web page to the system browser */
@@ -30,20 +44,20 @@ export interface ListenOnlineDeps {
 }
 
 /**
- * Listen online (D196–D199): YouTube Music's own site in a <webview> of the main window. The guest gets no
- * preload and no Node, runs sandboxed in its own session, shows only YouTube's pages (and Google's sign-in
- * and cookie consent; other pages open in the browser), is granted no permission but copying a link,
- * downloads nothing, and reaches nothing at all while the feature or online services are off.
+ * Listen online (D196–D199, D204): YouTube Music's or Spotify's own site in a <webview> of the main window.
+ * The guest gets no preload and no Node, runs sandboxed in its own session, shows only the services' pages
+ * (and their sign-in and cookie consent; other pages open in the browser), is granted no permission but
+ * copying a link, downloads nothing, and reaches nothing at all while the feature or online services are off.
  */
 export class ListenOnline {
   constructor(private readonly deps: ListenOnlineDeps) {}
 
-  get home(): string | null {
-    return this.deps.home
+  get homes(): ListenHomes | null {
+    return this.deps.homes
   }
 
   available(): boolean {
-    return !!this.deps.home && this.deps.allowed()
+    return !!this.deps.homes && this.deps.allowed()
   }
 
   /** The session's rules and the guard on every guest; once, before the first <webview>. */
@@ -77,8 +91,8 @@ export class ListenOnline {
       prefs.spellcheck = false
       // params.allowpopups stays: a link that opens a new tab then reaches the guest's window-open handler,
       // which hands web pages to the browser and never opens a window (guardGuest)
-      const home = this.deps.home
-      if (!home || !this.deps.allowed() || params.partition !== LISTEN_PARTITION || !isListenPage(params.src ?? '', home)) {
+      const homes = this.deps.homes
+      if (!homes || !this.deps.allowed() || params.partition !== LISTEN_PARTITION || !isListenPage(params.src ?? '', homes)) {
         event.preventDefault()
       }
     })
@@ -86,8 +100,8 @@ export class ListenOnline {
 
   /** Copy a page's address to the browser, when it is one of the view's own pages. */
   openInBrowser(url: string): void {
-    const home = this.deps.home
-    if (home && isWebUrl(url) && isListenPage(url, home)) this.deps.openExternal(url)
+    const homes = this.deps.homes
+    if (homes && isWebUrl(url) && isListenPage(url, homes)) this.deps.openExternal(url)
   }
 
   /** Cookies, sign-in and cache of the view (Settings); the next page it shows starts afresh. */
@@ -110,7 +124,7 @@ export class ListenOnline {
   }
 
   private guardGuest(guest: WebContents): void {
-    const home = this.deps.home
+    const homes = this.deps.homes
     const elsewhere = (url: string): void => this.toBrowser(url)
     // new windows (links that open a tab, pop-ups): the browser, if they are web pages at all
     guest.setWindowOpenHandler(({ url }) => {
@@ -118,15 +132,16 @@ export class ListenOnline {
       return { action: 'deny' }
     })
     guest.on('will-navigate', (event) => {
-      if (home && isListenPage(event.url, home)) return
+      if (homes && isListenPage(event.url, homes)) return
       event.preventDefault()
       elsewhere(event.url)
     })
     guest.on('dom-ready', () => {
-      if (home && isServicePage(guest.getURL(), home)) void guest.insertCSS(LISTEN_STYLE, { cssOrigin: 'user' }).catch(() => {})
+      const service = homes && serviceOfPage(guest.getURL(), homes)
+      if (service) void guest.insertCSS(STYLES[service], { cssOrigin: 'user' }).catch(() => {})
     })
     guest.on('will-redirect', (event) => {
-      if (!event.isMainFrame || (home && isListenPage(event.url, home))) return
+      if (!event.isMainFrame || (homes && isListenPage(event.url, homes))) return
       event.preventDefault()
       elsewhere(event.url)
     })

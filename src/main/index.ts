@@ -20,7 +20,7 @@ import { IA_BASE, InternetArchiveClient } from './net/internetArchive'
 import { CCMIXTER_BASE, CcMixterClient } from './net/ccmixter'
 import { FreeDownloadService } from './services/freeDownloads'
 import { ListenOnline } from './listenOnline'
-import { YTM_HOME } from '@shared/listenOnline'
+import { LISTEN_HOMES } from '@shared/listenOnline'
 import { EnrichmentService } from './services/enrichment'
 import { StorageService } from './services/storage'
 import { MiniPlayer } from './miniPlayer'
@@ -232,10 +232,15 @@ if (!app.requestSingleInstanceLock()) {
       log: (msg) => console.warn(msg)
     })
     const downloads = freeDownloads
-    // Listen online (D196): YouTube Music in a locked-down <webview>; tests use a local mock page, and links
-    // that leave it are only recorded
+    // Listen online (D196, D204): YouTube Music or Spotify in a locked-down <webview>; tests use local mock
+    // pages, and links that leave them are only recorded
+    const testListen = process.env.RESONANCE_LISTEN_URL
     const listen = new ListenOnline({
-      home: testing ? (process.env.RESONANCE_LISTEN_URL ?? null) : YTM_HOME,
+      homes: testing
+        ? testListen
+          ? { youtube: testListen, spotify: process.env.RESONANCE_LISTEN_SPOTIFY_URL ?? testListen }
+          : null
+        : LISTEN_HOMES,
       allowed: () => settings.get().online.enabled && settings.get().online.listenOnline,
       openExternal: (url) => (testing ? testHooks.external.push(url) : void shell.openExternal(url))
     })

@@ -34,8 +34,8 @@
 - 🎤 **Synced lyrics**: from `.lrc` files, the songs' own tags or LRCLIB, following the song line by line.
 - 📋 **Playlists**: smart playlists, playlists that follow a folder, import from Spotify and other players,
   and free, legal downloads for the songs you're missing.
-- 🌐 **Listen online**: search for any song or artist and play it from YouTube Music's own pages, in a panel
-  beside your library, free with its ads.
+- 🌐 **Listen online**: search for any song or artist on YouTube Music or Spotify, in a panel beside your
+  library; YouTube Music plays it right there, free with its ads.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
 - 🔒 **Private**: everything stays on your computer; the online extras are optional.
 
@@ -156,6 +156,10 @@ Updating is the same as installing: run the newer installer over the old version
   other way round, and the media keys follow whichever you started last. The music goes on when you close
   the panel. *Search online* on the Search page searches the same words there. Signing in to YouTube Music
   isn't needed, and may not work inside the app (Google can refuse sign-in in embedded browsers).
+  The **YouTube Music / Spotify** switch above the search box searches Spotify instead (the same words, and
+  it remembers your choice): you see Spotify's own results, artists, albums and playlists. Spotify's songs
+  don't play inside the app, because Spotify locks them with DRM that Resonance's browser doesn't have:
+  *open this page there* (or ↗) opens the page in your browser, where they play.
 - **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,
   year, track or disc number, or right-click an album → **Edit album tags…** to change what all its songs
   share. Before anything is written, Resonance lists every file it will change and each change, old → new;
@@ -213,9 +217,9 @@ never touches the network. When they are on, only what a lookup needs is sent:
 - Last.fm (only if you enter an API key): artist names;
 - free downloads (only when you click *Find free downloads*): the artist and title of the playlist's missing
   songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them;
-- Listen online (only when you search or play there): YouTube sees what you search and play, as on its
-  website. Its cookies and cache are kept apart from the rest of the app; **Settings → YouTube Music data →
-  Clear** deletes them.
+- Listen online (only when you search or play there): YouTube, or Spotify when you switch to it, sees what
+  you search and play, as on its website. Their cookies and cache are kept apart from the rest of the app;
+  **Settings → Listen online data → Clear** deletes them.
 
 If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
 apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified,

@@ -2,20 +2,23 @@ import { ArrowLeft, ExternalLink, Home, RotateCw, Search, X } from 'lucide-react
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { t } from '@shared/i18n'
+import { LISTEN_SERVICES } from '@shared/listenOnline'
 import { cn } from '../../lib/util'
-import { clearRecentSearches, closeListenPanel, listenNav, useListen, useListenPanelOpen } from '../../stores/listenOnline'
+import { clearRecentSearches, closeListenPanel, listenNav, setListenService, useListen, useListenPanelOpen, useListenService } from '../../stores/listenOnline'
 import { IconButton } from '../common/controls'
 
 /**
- * Listen online (D196): Resonance's own search box over a small browser with YouTube Music's pages, in the
- * right column (not a page of its own). The browser lives in ListenOnlineHost and sits over this panel's
- * lower part, so its music goes on after the panel closes.
+ * Listen online (D196, D204): Resonance's own search box over a small browser with YouTube Music's or
+ * Spotify's pages (the switch above the box), in the right column (not a page of its own). The browser lives
+ * in ListenOnlineHost and sits over this panel's lower part, so its music goes on after the panel closes.
  */
 export function OnlinePanel() {
   const area = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const open = useListenPanelOpen()
   const { canGoBack, loading, query } = useListen(useShallow((s) => ({ canGoBack: s.canGoBack, loading: s.loading, query: s.query })))
+  const service = useListenService()
+  const serviceName = t(`listen.services.${service}`)
   const [words, setWords] = useState(query)
   useEffect(() => setWords(query), [query])
 
@@ -38,7 +41,7 @@ export function OnlinePanel() {
         <IconButton label={t('listen.back')} size="sm" disabled={!canGoBack} onClick={listenNav.back} data-testid="listen-back">
           <ArrowLeft className="h-4 w-4" />
         </IconButton>
-        <IconButton label={t('listen.home')} size="sm" onClick={listenNav.home} data-testid="listen-home">
+        <IconButton label={t('listen.homeOf', { service: serviceName })} size="sm" onClick={listenNav.home} data-testid="listen-home">
           <Home className="h-4 w-4" />
         </IconButton>
         <IconButton label={t('listen.reload')} size="sm" onClick={listenNav.reload} data-testid="listen-reload">
@@ -50,6 +53,23 @@ export function OnlinePanel() {
         <IconButton label={t('listen.close')} size="sm" onClick={closeListenPanel} data-testid="listen-close">
           <X className="h-4 w-4" />
         </IconButton>
+      </div>
+      <div role="group" aria-label={t('listen.service')} className="flex shrink-0 gap-2 px-4 pb-2.5" data-testid="listen-service">
+        {LISTEN_SERVICES.map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={service === s}
+            onClick={() => setListenService(s, words)}
+            className={cn(
+              'rounded-full px-3.5 py-1 text-[13px] font-semibold transition-colors',
+              service === s ? 'bg-fg text-bg' : 'bg-fg/[0.07] text-fg hover:bg-fg/[0.12]'
+            )}
+            data-testid={`listen-service-${s}`}
+          >
+            {t(`listen.services.${s}`)}
+          </button>
+        ))}
       </div>
       <form
         role="search"
@@ -65,8 +85,8 @@ export function OnlinePanel() {
             ref={input}
             value={words}
             onChange={(e) => setWords(e.target.value)}
-            placeholder={t('listen.searchPlaceholder')}
-            aria-label={t('listen.searchPlaceholder')}
+            placeholder={t('listen.searchPlaceholder', { service: serviceName })}
+            aria-label={t('listen.searchPlaceholder', { service: serviceName })}
             maxLength={200}
             spellCheck={false}
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-subtle"
@@ -86,7 +106,18 @@ export function OnlinePanel() {
             </IconButton>
           )}
         </label>
-        <p className="mt-2 px-1 text-[11px] leading-4 text-subtle">{t('listen.note')}</p>
+        {service === 'spotify' ? (
+          <p className="mt-2 px-1 text-[11px] leading-4 text-subtle" data-testid="listen-note">
+            {t('listen.noteSpotify')}{' '}
+            <button type="button" onClick={listenNav.openInBrowser} className="font-semibold text-muted underline-offset-2 hover:text-fg hover:underline" data-testid="listen-play-browser">
+              {t('listen.playInBrowser')}
+            </button>
+          </p>
+        ) : (
+          <p className="mt-2 px-1 text-[11px] leading-4 text-subtle" data-testid="listen-note">
+            {t('listen.note')}
+          </p>
+        )}
       </form>
       <div ref={area} className="relative min-h-0 flex-1" data-testid="listen-area">
         <StartHere />

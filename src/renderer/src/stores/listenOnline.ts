@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { listenSearchUrl, searchWords } from '@shared/listenOnline'
+import { listenSearchUrl, searchWords, type ListenHomes, type ListenService } from '@shared/listenOnline'
 import type { PlayerCommand } from '@shared/types'
 import { useSettings } from './settings'
 
@@ -17,8 +17,8 @@ export interface WebviewElement extends HTMLElement {
 }
 
 interface ListenState {
-  /** YouTube Music's address (a local mock in tests); null when listening online isn't available */
-  home: string | null
+  /** the services' home pages (local mocks in tests); null when listening online isn't available */
+  homes: ListenHomes | null
   /** the view exists: opened once, then kept while the rest of the app is used, so the music goes on */
   open: boolean
   /** the panel's browser area while the panel is open; the view sits over it. null: the view is hidden */
@@ -53,7 +53,7 @@ function loadRecent(): string[] {
 }
 
 export const useListen = create<ListenState>(() => ({
-  home: null,
+  homes: null,
   open: false,
   anchor: null,
   pending: null,
@@ -84,11 +84,20 @@ function remember(words: string): void {
 export const clearRecentSearches = (): void => saveRecent([])
 
 let loaded = false
-/** Learn the home page once (main decides it: YouTube Music, or a test's mock). */
+/** Learn the home pages once (main decides them: the real services, or a test's mocks). */
 export function loadListenHome(): void {
   if (loaded) return
   loaded = true
-  void window.resonance.listen.home().then((home) => useListen.setState({ home }))
+  void window.resonance.listen.homes().then((homes) => useListen.setState({ homes }))
+}
+
+/** The service the panel's switch is on (D204). */
+export function listenService(): ListenService {
+  return useSettings.getState().settings?.online.listenService ?? 'youtube'
+}
+
+export function useListenService(): ListenService {
+  return useSettings((s) => s.settings?.online.listenService ?? 'youtube')
 }
 
 /** Listening online is on: online services and its own switch (D196). */
@@ -96,10 +105,10 @@ export function useListenAllowed(): boolean {
   return useSettings((s) => !!s.settings && s.settings.online.enabled && s.settings.online.listenOnline)
 }
 
-/** Listening online is on and available (a home page is known). */
+/** Listening online is on and available (the home pages are known). */
 export function useListenOn(): boolean {
-  const home = useListen((s) => s.home)
-  return useListenAllowed() && !!home
+  const homes = useListen((s) => s.homes)
+  return useListenAllowed() && !!homes
 }
 
 /** The Listen online panel is the right column. */
@@ -131,9 +140,9 @@ function setPanel(on: boolean): void {
 }
 
 /** Open the Listen online panel, searching for these words if there are any. Without words and before
- * any search it shows its search box only: YouTube Music loads when there is something to look for. */
+ * any search it shows its search box only: the service loads when there is something to look for. */
 export function openListen(query?: string): void {
-  if (!useListen.getState().home) return
+  if (!useListen.getState().homes) return
   if (query != null && searchWords(query)) listenNav.search(query)
   setPanel(true)
 }
@@ -153,16 +162,17 @@ export function pauseListen(): void {
   void view?.executeJavaScript(PAUSE_MEDIA).catch(() => {})
 }
 
-/** YouTube Music's own buttons, so its player shows the change; a page without them: its media element. */
+/** The service's own buttons (YouTube Music's or Spotify's), so its player shows the change; a page without
+ * them: its media element. */
 const KEY_ACTIONS: Partial<Record<PlayerCommand['type'], string>> = {
   toggle: `(() => {
-    const b = document.querySelector('ytmusic-player-bar #play-pause-button')
+    const b = document.querySelector('ytmusic-player-bar #play-pause-button, [data-testid="control-button-playpause"]')
     if (b) return b.click()
     const m = document.querySelector('video, audio')
     if (m) m.paused ? m.play().catch(() => {}) : m.pause()
   })()`,
-  next: "document.querySelector('ytmusic-player-bar .next-button')?.click()",
-  prev: "document.querySelector('ytmusic-player-bar .previous-button')?.click()",
+  next: `document.querySelector('ytmusic-player-bar .next-button, [data-testid="control-button-skip-forward"]')?.click()`,
+  prev: `document.querySelector('ytmusic-player-bar .previous-button, [data-testid="control-button-skip-back"]')?.click()`,
   pause: PAUSE_MEDIA,
   stop: PAUSE_MEDIA
 }
@@ -179,6 +189,30 @@ export function listenTakesKey(c: PlayerCommand): boolean {
   return true
 }
 
+/** This service's own search page for these words. */
+function searchOn(service: ListenService, query: string): void {
+  const homes = useListen.getState().homes
+  const words = searchWords(query)
+  if (!homes || !words) return
+  useListen.setState({ query: words })
+  remember(words)
+  showInListen(listenSearchUrl(service, homes[service], words))
+}
+
+/**
+ * The panel's switch (D204): YouTube Music or Spotify. Once something shows, the other service shows the
+ * same search (the words in the box, else the last search), or its home page; before that, nothing loads.
+ */
+export function setListenService(service: ListenService, words?: string): void {
+  if (service === listenService()) return
+  void useSettings.getState().update({ online: { listenService: service } })
+  const { homes, open, query } = useListen.getState()
+  if (!homes || !open) return
+  const again = searchWords(words ?? '') || query
+  if (again) searchOn(service, again)
+  else showInListen(homes[service])
+}
+
 export const listenNav = {
   back: (): void => view?.goBack(),
   forward: (): void => view?.goForward(),
@@ -187,18 +221,11 @@ export const listenNav = {
     view?.reload()
   },
   home: (): void => {
-    const home = useListen.getState().home
-    if (home) showInListen(home)
+    const homes = useListen.getState().homes
+    if (homes) showInListen(homes[listenService()])
   },
   /** the service's own search page for these words */
-  search: (query: string): void => {
-    const home = useListen.getState().home
-    const words = searchWords(query)
-    if (!home || !words) return
-    useListen.setState({ query: words })
-    remember(words)
-    showInListen(listenSearchUrl(home, words))
-  },
+  search: (query: string): void => searchOn(listenService(), query),
   openInBrowser: (): void => {
     const url = view?.getURL()
     if (url) void window.resonance.listen.openInBrowser(url)

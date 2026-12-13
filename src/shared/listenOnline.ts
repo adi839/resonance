@@ -1,15 +1,31 @@
 /**
- * Listen online (D196): YouTube Music's own site inside Resonance, in a sandboxed <webview> with its own
- * session. Songs play there, from YouTube, with its ads; Resonance downloads and keeps nothing from it.
+ * Listen online (D196, D204): a music service's own site inside Resonance — YouTube Music or Spotify, picked
+ * with the panel's switch — in a sandboxed <webview> with its own session. Resonance downloads and keeps
+ * nothing from it.
  */
 
-/** The webview's session: its own cookies and cache, apart from the app's. */
+/** The webview's session: its own cookies and cache, apart from the app's (both services share it). */
 export const LISTEN_PARTITION = 'persist:listen-online'
 
-export const YTM_HOME = 'https://music.youtube.com/'
+/** The services the panel's switch offers (D204). */
+export type ListenService = 'youtube' | 'spotify'
+export const LISTEN_SERVICES: readonly ListenService[] = ['youtube', 'spotify']
 
-/** Hosts besides the home page's own that the view may show as its page: YouTube, Google sign-in and cookie consent. */
-const GOOGLE_PAGES = new Set(['accounts.google.com', 'consent.google.com'])
+/** Each service's home page: the real ones, or local mocks in tests. */
+export type ListenHomes = Record<ListenService, string>
+
+export const YTM_HOME = 'https://music.youtube.com/'
+export const SPOTIFY_HOME = 'https://open.spotify.com/'
+export const LISTEN_HOMES: ListenHomes = { youtube: YTM_HOME, spotify: SPOTIFY_HOME }
+
+/**
+ * Hosts besides a service's own pages that the view may show, over https only: its sign-in and cookie
+ * consent (YouTube's too, for YouTube Music). Everything else opens in the browser.
+ */
+const SIGN_IN_PAGES: Record<ListenService, (host: string) => boolean> = {
+  youtube: (host) => host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'accounts.google.com' || host === 'consent.google.com',
+  spotify: (host) => host === 'accounts.spotify.com' || host === 'challenge.spotify.com'
+}
 
 function parse(url: string): URL | null {
   try {
@@ -19,22 +35,30 @@ function parse(url: string): URL | null {
   }
 }
 
-/** Whether the listening view may show this page itself; anything else opens in the browser. */
-export function isListenPage(url: string, home: string): boolean {
+/**
+ * Whether the listening view may show this page itself; anything else opens in the browser. Both services'
+ * pages are allowed whichever the switch shows, so changing it never races the page that follows.
+ */
+export function isListenPage(url: string, homes: ListenHomes): boolean {
   const u = parse(url)
-  const h = parse(home)
-  if (!u || !h) return false
-  if (u.origin === h.origin) return true
-  if (u.protocol !== 'https:') return false
+  if (!u) return false
   const host = u.hostname.toLowerCase()
-  return host === 'youtube.com' || host.endsWith('.youtube.com') || GOOGLE_PAGES.has(host)
+  return LISTEN_SERVICES.some((s) => {
+    const h = parse(homes[s])
+    if (!h) return false
+    return u.origin === h.origin || (u.protocol === 'https:' && SIGN_IN_PAGES[s](host))
+  })
 }
 
-/** Whether a page is the service's own (where the panel's style sheet applies), not sign-in or cookie consent. */
-export function isServicePage(url: string, home: string): boolean {
+/** Which service's own pages these are (where its style sheet applies); null for sign-in, consent and the rest. */
+export function serviceOfPage(url: string, homes: ListenHomes): ListenService | null {
   const u = parse(url)
-  const h = parse(home)
-  return !!u && !!h && u.origin === h.origin
+  if (!u) return null
+  for (const s of LISTEN_SERVICES) {
+    const h = parse(homes[s])
+    if (h && u.origin === h.origin && u.pathname.startsWith(h.pathname)) return s
+  }
+  return null
 }
 
 /** Whether a page may be handed to the system browser (web pages only, never files or app links). */
@@ -48,10 +72,15 @@ export function searchWords(query: string): string {
   return query.replace(/\s+/g, ' ').trim().slice(0, 200).trim()
 }
 
-/** The service's own search page for these words (its home page when there are none). */
-export function listenSearchUrl(home: string, query: string): string {
+/**
+ * The service's own search page for these words (its home page when there are none). Spotify's results are
+ * /search/results/<words>, in the panel and in a browser alike (its older /search/<words> now goes back to
+ * recent searches).
+ */
+export function listenSearchUrl(service: ListenService, home: string, query: string): string {
   const words = searchWords(query)
   if (!words) return home
+  if (service === 'spotify') return new URL(`search/results/${encodeURIComponent(words)}`, home).toString()
   const u = new URL('search', home)
   u.searchParams.set('q', words)
   return u.toString()

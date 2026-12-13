@@ -3,20 +3,20 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { LISTEN_PARTITION } from '@shared/listenOnline'
 import { usePlayer } from '../../stores/player'
-import { listenNav, loadListenHome, pauseListen, setListenView, useListen, useListenAllowed, type WebviewElement } from '../../stores/listenOnline'
+import { listenNav, listenService, loadListenHome, pauseListen, setListenView, useListen, useListenAllowed, type WebviewElement } from '../../stores/listenOnline'
 import { Button } from '../common/controls'
 
 type Box = { left: number; top: number; width: number; height: number }
 
 /**
- * Listen online (D196): the <webview> with YouTube Music. It lives here, outside the pages and the panel,
+ * Listen online (D196, D204): the <webview> with YouTube Music or Spotify. It lives here, outside the pages and the panel,
  * so its music keeps playing while the rest of the app is used and after the panel closes (the mini player
  * too); the Listen online panel only says where it shows. Dialogs, menus, tooltips and Now Playing sit above it.
  */
 export function ListenOnlineHost() {
   useEffect(loadListenHome, [])
   const open = useListen((s) => s.open)
-  const home = useListen((s) => s.home)
+  const homes = useListen((s) => s.homes)
   const allowed = useListenAllowed()
   useEffect(() => {
     // switched off: the view goes, and its music with it; the panel opens it again
@@ -24,8 +24,8 @@ export function ListenOnlineHost() {
       useListen.setState({ open: false, pending: null, playing: false, active: false, loading: false, failed: false, canGoBack: false, canGoForward: false })
     }
   }, [allowed])
-  if (!open || !allowed || !home) return null
-  return <ListenView home={home} />
+  if (!open || !allowed || !homes) return null
+  return <ListenView home={homes[listenService()]} />
 }
 
 function ListenView({ home }: { home: string }) {
@@ -113,7 +113,7 @@ function ListenView({ home }: { home: string }) {
       {failed && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-elevated px-8 text-center" data-testid="listen-failed">
           <WifiOff className="h-9 w-9 text-muted" aria-hidden />
-          <p className="text-[17px] font-bold">{t('listen.failed')}</p>
+          <p className="text-[17px] font-bold">{t('listen.failed', { service: t(`listen.services.${listenService()}`) })}</p>
           <p className="max-w-sm text-sm text-muted">{t('listen.failedHint')}</p>
           <Button onClick={listenNav.reload}>{t('listen.retry')}</Button>
         </div>

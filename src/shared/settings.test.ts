@@ -23,6 +23,12 @@ describe('mergeSettings', () => {
     expect(mergeSettings(open, { ui: { rightPanel: 'sideways' } }).ui.rightPanel).toBe('queue')
   })
 
+  it('only accepts the services Listen online offers (D204)', () => {
+    expect(DEFAULT_SETTINGS.online.listenService).toBe('youtube')
+    expect(mergeSettings(base(), { online: { listenService: 'spotify' } }).online.listenService).toBe('spotify')
+    expect(mergeSettings(base(), { online: { listenService: 'soundcloud' } }).online.listenService).toBe('youtube')
+  })
+
   it('only accepts known themes', () => {
     expect(mergeSettings(base(), { theme: 'light' }).theme).toBe('light')
     expect(mergeSettings(base(), { theme: 'neon' }).theme).toBe(DEFAULT_SETTINGS.theme)

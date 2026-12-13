@@ -165,16 +165,21 @@ Rules:
 5. The scanner reads the new file (`scanner.paths`). On its delta, or when the scan ends, the placeholder the
    file was picked for points at the new song (`fillPlaceholders`, by path), and the playlist plays it.
 
-**Listen online** (after 1.2.0, D196–D200: `main/listenOnline.ts`, `shared/listenOnline.ts`,
-`renderer/src/stores/listenOnline.ts`, `renderer/src/components/listen/`)
-1. The panel (`OnlinePanel`, right column `rightPanel: 'online'`) opens at its own search box. A search sets the
-   view's page to the service's search URL (`listenSearchUrl`), and the first one creates the view.
+**Listen online** (after 1.2.0, D196–D200; the YouTube Music / Spotify switch after 1.3.0, D204–D206:
+`main/listenOnline.ts`, `shared/listenOnline.ts`, `renderer/src/stores/listenOnline.ts`,
+`renderer/src/components/listen/`)
+1. The panel (`OnlinePanel`, right column `rightPanel: 'online'`) opens at its own search box, under the
+   service switch (`online.listenService`). A search sets the view's page to that service's search URL
+   (`listenSearchUrl`), and the first one creates the view; switching service later shows the same search on
+   the other one (`setListenService`).
 2. The `<webview>` lives in `ListenOnlineHost`, outside the pages: it is positioned over the panel's lower part
    while the panel is open and hidden (kept, still playing) when it closes.
 3. Main checks every webview before it attaches (no preload, sandbox, its own partition), keeps its pages to
-   the service (others go to the browser through `ListenOnline.toBrowser`, at most 3 in 10 s), cancels its
-   downloads and, while the feature is off, every request; on each page load of the service it inserts the
-   user style sheet that hides the service's top bar and side menu (D200).
+   the two services and their sign-in pages (others go to the browser through `ListenOnline.toBrowser`, at
+   most 3 in 10 s), cancels its downloads and, while the feature is off, every request; on each page load of a
+   service it inserts that service's user style sheet (`serviceOfPage`), which hides its own navigation and
+   search box (D200, D206). Spotify's songs don't play in the view (no Widevine, D205): the panel's link opens
+   the page in the browser.
 4. `media-started-playing` pauses Resonance's player and marks the view as the last player; Resonance's music
    starting pauses the view. A media key (`player:command` with `key: true`) goes to the last player.
 
@@ -533,8 +538,8 @@ interface ResonanceApi {
     openPage(key: string, what: 'source' | 'license'): Promise<void>; // the source's page or the licence, in the browser
     chooseFolder(): Promise<string | null>;  resetFolder(): Promise<string>;  openFolder(): Promise<void>;  // folder set in main only
   };
-  listen: {                                                        // Listen online, after 1.2.0 (D196–D200)
-    home(): Promise<string | null>;                                  // YouTube Music (a localhost mock in tests); null: off
+  listen: {                                                        // Listen online, after 1.2.0 (D196–D200, D204)
+    homes(): Promise<ListenHomes | null>;                            // { youtube, spotify } (localhost mocks in tests); null: off
     openInBrowser(url: string): Promise<void>;                       // web pages only
     clearData(): Promise<void>;                                      // its cookies, cache and storage
   };
@@ -898,7 +903,8 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   and what failed and why. A placeholder's menu has **Find a free download** above *Find in store*.
 - **Listen online** (after 1.2.0, D196–D200): the right column's fourth panel: Resonance's search box and
   buttons over the service's pages, a start screen with the last searches, a "didn't load" state with *Try
-  again*; the globe in the player bar and the sidebar item open and close it.
+  again*; the globe in the player bar and the sidebar item open and close it. After 1.3.0 (D204–D205): the
+  **YouTube Music / Spotify** switch above the search box, and on Spotify a note with *open this page there*.
 - **Playlist from a folder** (after 1.2.0, D201): *+ → Playlist from a folder…*, *Make a playlist* / *Open its
   playlist* in Library → Folders, and on the playlist page "Follows the folder …" with *Show the folder* and
   *Stop following the folder* in its menu.
@@ -1022,7 +1028,8 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     down); `NetClient.download` (streaming, progress, limits, redirects, never overwriting, cancel, idle
     timeout, Retry-After); the service from search to filled placeholder with a hand-built MP3 (matching,
     keys only, verification, file names, disk space, cancel), all against in-process fakes.
-  - Listen online and folder playlists (D203): the page and link rules (`shared/listenOnline.test.ts`);
+  - Listen online and folder playlists (D203, D207): the page and link rules for both services and their search
+    addresses (`shared/listenOnline.test.ts`);
     folder playlists in `main/services/playlists.test.ts` (order, one per folder, later songs once, removed
     ones stay out, missing files, stop following, deleting).
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
@@ -1076,3 +1083,4 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | After M7 ✓ | **Edit tags** (stretch goal D50): tags worker with node-taglib-sharp, safe write with verification, two-step dialog with confirmation, forced rescan and playback reload (D175–D184) |
 | After 1.1.0 ✓ | **Free downloads** (1.2.0) for missing playlist songs: Internet Archive (Netlabels, Live Music Archive) and ccMixter clients, licence rules, streamed downloads with verification, confirmation dialog, download folder as a music folder (§5.12, D186–D195) |
 | After 1.2.0 ✓ | **Listen online** (1.3.0): YouTube Music's own pages in a locked-down panel with Resonance's search box, one player at a time, media keys, just the music (D196–D200); **playlists from folders** that follow them (§5.9, D201–D202) |
+| After 1.3.0 ✓ | **YouTube Music / Spotify switch** (1.4.0): the panel searches either service; Spotify's pages for searching and browsing, its songs in the browser (D204–D207) |

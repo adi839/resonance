@@ -2,6 +2,8 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type NormalizationMode = 'off' | 'auto' | 'track' | 'album'
 /** the right column; 'online' is Listen online (D196), never reopened by itself at start */
 export type RightPanel = 'queue' | 'lyrics' | 'info' | 'online' | null
+/** the service Listen online searches and shows (D204) */
+export type ListenServiceSetting = 'youtube' | 'spotify'
 
 export interface Settings {
   onboarded: boolean
@@ -35,6 +37,8 @@ export interface Settings {
     losslessDownloads: boolean
     /** Listen online (D196): YouTube Music's own site in the sidebar, to search and play songs you don't have */
     listenOnline: boolean
+    /** which service its search box and pages use: the panel's switch (D204) */
+    listenService: ListenServiceSetting
   }
   history: { paused: boolean }
   lyrics: { saveLrcFiles: boolean }
@@ -75,7 +79,8 @@ export const DEFAULT_SETTINGS: Settings = {
     freeDownloads: true,
     downloadFolder: '',
     losslessDownloads: false,
-    listenOnline: true
+    listenOnline: true,
+    listenService: 'youtube'
   },
   history: { paused: false },
   lyrics: { saveLrcFiles: false },
@@ -102,7 +107,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 const ENUMS: Record<string, readonly unknown[]> = {
   theme: ['dark', 'light', 'system'],
   rightPanel: ['queue', 'lyrics', 'info', 'online', null],
-  normalization: ['off', 'auto', 'track', 'album']
+  normalization: ['off', 'auto', 'track', 'album'],
+  listenService: ['youtube', 'spotify']
 }
 
 export function mergeSettings<T>(base: T, patch: unknown): T {

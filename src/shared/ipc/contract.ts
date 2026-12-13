@@ -1,6 +1,7 @@
 import type { AnalysisStatus } from '../analysis'
 import type { ClearCacheResult, OnlineStatus, StorageUsage } from '../online'
 import type { FreeDownloadPick, FreeDownloadsStatus, FreeSearchResult } from '../freeDownloads'
+import type { ListenHomes } from '../listenOnline'
 import type {
   AlbumRow,
   ArtistRow,
@@ -124,7 +125,7 @@ export interface InvokeContract {
   'freeDownloads:chooseFolder': [[], string | null]
   'freeDownloads:resetFolder': [[], string]
   'freeDownloads:openFolder': [[], void]
-  'listen:home': [[], string | null]
+  'listen:homes': [[], ListenHomes | null]
   'listen:openInBrowser': [[url: string], void]
   'listen:clearData': [[], void]
 }
@@ -315,11 +316,11 @@ export interface ResonanceApi {
     resetFolder(): Promise<string>
     openFolder(): Promise<void>
   }
-  /** Listen online (D196): YouTube Music's own site in a locked-down <webview> */
+  /** Listen online (D196, D204): YouTube Music's or Spotify's own site in a locked-down <webview> */
   listen: {
-    /** the page the view starts on; null when listening online isn't available */
-    home(): Promise<string | null>
-    /** the page the view shows, in the browser (YouTube's pages only) */
+    /** each service's home page; null when listening online isn't available */
+    homes(): Promise<ListenHomes | null>
+    /** the page the view shows, in the browser (the services' pages only) */
     openInBrowser(url: string): Promise<void>
     /** the view's cookies, sign-in and cache */
     clearData(): Promise<void>

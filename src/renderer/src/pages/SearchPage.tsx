@@ -13,7 +13,7 @@ import { genreColor } from '../lib/genreColor'
 import { cn } from '../lib/util'
 import { useLibrary } from '../stores/library'
 import { usePlayer } from '../stores/player'
-import { openListen, useListenOn } from '../stores/listenOnline'
+import { openListen, useListenOn, useListenService } from '../stores/listenOnline'
 import { EmptyState, SearchSkeleton } from './common'
 
 /**
@@ -179,9 +179,10 @@ export function SearchPage() {
   )
 }
 
-/** Listen online (D196): the same words on YouTube Music, in its panel, for songs that aren't in the library. */
+/** Listen online (D196, D204): the same words on the chosen service, in its panel, for songs that aren't in the library. */
 function SearchOnline({ query }: { query: string }) {
   const on = useListenOn()
+  const service = useListenService()
   const words = query.trim()
   if (!on || !words) return null
   return (
@@ -192,7 +193,7 @@ function SearchOnline({ query }: { query: string }) {
       data-testid="search-online"
     >
       <Globe className="h-4 w-4 shrink-0" aria-hidden />
-      <span className="truncate">{t('listen.searchFor', { q: words })}</span>
+      <span className="truncate">{t('listen.searchFor', { q: words, service: t(`listen.services.${service}`) })}</span>
     </button>
   )
 }

@@ -35,7 +35,7 @@ import {
 import { toast } from '../stores/toast'
 import { openFreeDownloads } from '../stores/freeDownloads'
 import { useSettings } from '../stores/settings'
-import { openListen, useListenOn } from '../stores/listenOnline'
+import { openListen, useListenOn, useListenService } from '../stores/listenOnline'
 import { FREE_MAX_SEARCH } from '@shared/freeDownloads'
 import { EmptyState, HeaderSkeleton, NotFound } from './common'
 
@@ -543,6 +543,7 @@ function EntryMenuArea({
   const [target, setTarget] = useState<{ entry: PlaylistEntry; trackId: number | null; row: HTMLElement } | null>(null)
   const freeOn = useFreeDownloadsOn()
   const listenOn = useListenOn()
+  const listenService = useListenService()
   return (
     <ContextMenu.Root modal={false}>
       <ContextMenu.Trigger
@@ -583,7 +584,7 @@ function EntryMenuArea({
                     icon={<Globe className="h-4 w-4" />}
                     onSelect={() => openListen([target.entry.artist, target.entry.title].filter(Boolean).join(' '))}
                   >
-                    {t('listen.listenTo')}
+                    {t('listen.listenTo', { service: t(`listen.services.${listenService}`) })}
                   </MenuItem>
                 )}
                 <StoreSub query={[target.entry.artist, target.entry.title].filter(Boolean).join(' ')} />
