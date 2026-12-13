@@ -189,6 +189,35 @@ export function listenTakesKey(c: PlayerCommand): boolean {
   return true
 }
 
+/**
+ * Get this song (D220): the title, artist and album of the song in the view, as the page gives them to Windows'
+ * media controls (its media session). Read only when the user asks, and nothing else of the page. While an ad
+ * plays, YouTube's player is marked "ad-showing" and the media session describes the ad: no song then.
+ */
+const NOW_PLAYING = `(() => {
+  if (document.querySelector('.html5-video-player.ad-showing')) return { ad: true }
+  const m = navigator.mediaSession && navigator.mediaSession.metadata
+  if (!m) return null
+  const s = (v) => String(v == null ? '' : v).slice(0, 400)
+  return { title: s(m.title), artist: s(m.artist), album: s(m.album) }
+})()`
+
+/** The song the view plays or last played; 'ad' while an ad plays; null when it has none (or no view). */
+export async function nowPlayingInListen(): Promise<{ title: string; artist: string; album: string | null } | 'ad' | null> {
+  if (!view) return null
+  try {
+    const r = (await view.executeJavaScript(NOW_PLAYING)) as unknown
+    if (!r || typeof r !== 'object') return null
+    const o = r as Record<string, unknown>
+    if (o.ad === true) return 'ad'
+    const text = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 200).trim() : '')
+    const title = text(o.title)
+    return title ? { title, artist: text(o.artist), album: text(o.album) || null } : null
+  } catch {
+    return null
+  }
+}
+
 /** This service's own search page for these words. */
 function searchOn(service: ListenService, query: string): void {
   const homes = useListen.getState().homes

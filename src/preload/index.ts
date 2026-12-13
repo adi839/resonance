@@ -104,6 +104,7 @@ const api: ResonanceApi = {
     containing: (trackId) => invoke('playlists:containing', trackId),
     fromFolder: (folder) => invoke('playlists:fromFolder', folder),
     unfollowFolder: (id) => invoke('playlists:unfollowFolder', id),
+    addMissing: (id, song) => invoke('playlists:addMissing', id, song),
     onChanged: (cb) => on('playlists:changed', cb)
   },
   app: {

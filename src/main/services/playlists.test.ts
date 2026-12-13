@@ -99,6 +99,38 @@ describe('PlaylistService', () => {
     expect(detail.entries.map((e) => e.trackId)).toEqual([ids.d, m83])
   })
 
+  it('Get this song (D219): adds a song you don’t have at the end, once; smart playlists take none', () => {
+    const { t, svc, ids, changes } = setup()
+    const p = svc.create({ name: 'Songs to get', trackIds: [ids.a] })
+    const before = changes()
+    const r = svc.addMissing(p.id, { title: '  Midnight   City ', artist: 'M83', album: 'Hurry Up' })
+    expect(r).toEqual({ entryId: expect.any(Number), added: true })
+    expect(changes()).toBe(before + 1)
+    let detail = svc.get(p.id)!
+    expect(detail).toMatchObject({ trackCount: 1, missingCount: 1 })
+    expect(detail.entries[1]).toMatchObject({ id: r!.entryId, trackId: null, title: 'Midnight City', artist: 'M83', album: 'Hurry Up' })
+    expect(svc.entryTrack(r!.entryId)).toBeNull()
+    // the same song again (case, accents and punctuation aside) isn't added twice
+    expect(svc.addMissing(p.id, { title: 'midnight city!', artist: 'm83', album: null })).toEqual({ entryId: r!.entryId, added: false })
+    // nor is a song the playlist already plays
+    const queen = svc.get(p.id)!.entries[0].id
+    expect(svc.addMissing(p.id, { title: 'Bohemian Rhapsody', artist: 'QUEEN', album: null })).toEqual({ entryId: queen, added: false })
+    expect(changes()).toBe(before + 1)
+    // the same title by someone else is another song
+    expect(svc.addMissing(p.id, { title: 'Midnight City', artist: 'Someone Else', album: null })?.added).toBe(true)
+    // once the library has it, the matcher fills it in and the entry plays the library's song
+    const m83 = t.track('Midnight City', 'M83', null)
+    svc.fillPlaceholders([[r!.entryId, m83]])
+    expect(svc.entryTrack(r!.entryId)).toBe(m83)
+    detail = svc.get(p.id)!
+    expect(detail.entries.map((e) => e.trackId)).toEqual([ids.a, m83, null])
+    // only manual playlists that exist; a title with no letters or digits is no song
+    const smart = svc.create({ kind: 'smart' })
+    expect(svc.addMissing(smart.id, { title: 'Song', artist: 'Band', album: null })).toBeNull()
+    expect(svc.addMissing(99_999, { title: 'Song', artist: 'Band', album: null })).toBeNull()
+    expect(svc.addMissing(p.id, { title: ' … ', artist: 'Band', album: null })).toBeNull()
+  })
+
   it('renames, describes, deletes; empty names are ignored', () => {
     const { svc } = setup()
     const p = svc.create({ name: 'A' })

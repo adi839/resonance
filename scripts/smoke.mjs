@@ -161,7 +161,8 @@ const freeUrl = `http://127.0.0.1:${freeMock.address().port}`
 /* Mock music service for Listen online (D196): a home page and a search page, each with a song to play and
    a stand-in for YouTube Music's top bar (the panel hides it, D200); the search page's filters show a moment
    later, as YouTube Music's do (the view presses Songs, D210), beside a result that doesn't play; home has a
-   shelf of cards and one of song rows. Tests never reach the real one. */
+   shelf of cards and one of song rows. The search page's song gives the page's media session its title, artist
+   and album when it plays, as YouTube Music does (Get this song reads them, D220). Tests never reach the real one. */
 const ytmPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
 <body style="background:#111;color:#eee;font:16px sans-serif;margin:0"><ytmusic-nav-bar style="display:flex;height:64px">Top bar</ytmusic-nav-bar>
 <div style="padding:24px">${body}</div></body></html>`
@@ -201,6 +202,9 @@ const ytmMock = createServer((req, res) => {
       </ytmusic-tabbed-search-results-renderer>
       <ytmusic-player-page><div id="side-panel">Up next, Lyrics, Related</div></ytmusic-player-page>
       <script>
+        document.getElementById('a').addEventListener('play', () => {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: 'Night Drive', artist: 'Free Signal', album: 'Netlabel Sampler' })
+        })
         setTimeout(() => {
           const cloud = document.createElement('ytmusic-chip-cloud-renderer')
           for (const [name, params] of [['Artists', 'EgWKAQIgAWoQ'], ['Songs', 'EgWKAQIIAWoQ']]) {
@@ -1788,6 +1792,84 @@ if (tagRow) {
   await send({ type: 'toggle', key: true })
   await sleep(600)
   check('Resonance playing pauses the view, and takes the media keys back', !!viewPaused && !(await P()).isPlaying)
+
+  // Get this song (D219–D221): the song the panel played goes into a playlist, then to a free download or a store
+  const getSongForm = () =>
+    win.evaluate(() => ({
+      title: document.querySelector('[data-testid="get-song-title"]')?.value,
+      artist: document.querySelector('[data-testid="get-song-artist"]')?.value,
+      playlist: document.querySelector('[data-testid="get-song-playlist"]')?.selectedOptions[0]?.textContent,
+      from: document.querySelector('[data-testid="get-song-from"]')?.textContent ?? ''
+    }))
+  // while an ad plays, the media session describes the ad (YouTube marks its player "ad-showing"): not filled in
+  await guest(`(() => {
+    const p = document.createElement('div')
+    p.id = 'movie_player'
+    p.className = 'html5-video-player ad-showing'
+    document.body.append(p)
+    window.__song = navigator.mediaSession.metadata
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Buy this car', artist: 'An advertiser' })
+    return true
+  })()`)
+  await win.getByTestId('listen-get-song').click()
+  await win.getByTestId('get-song').waitFor({ timeout: 3000 })
+  const adForm = await getSongForm()
+  check('Get this song during an ad doesn’t take the ad for the song: it starts from the search and says why', adForm.title === 'Ian Amuly' && adForm.artist === '' && adForm.from.startsWith('An ad is playing'), adForm)
+  await win.keyboard.press('Escape')
+  await win.getByTestId('get-song').waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {})
+  await guest(`(() => {
+    document.getElementById('movie_player').classList.remove('ad-showing')
+    navigator.mediaSession.metadata = window.__song
+    return true
+  })()`)
+  await win.getByTestId('listen-get-song').click()
+  await win.getByTestId('get-song').waitFor({ timeout: 3000 })
+  const songForm = await getSongForm()
+  check('Get this song starts from the song the panel played (its media session), for a new playlist “Songs to get”', songForm.title === 'Night Drive' && songForm.artist === 'Free Signal' && songForm.playlist === 'New playlist: Songs to get' && songForm.from.startsWith('Filled in from the song playing'), songForm)
+  await sleep(400)
+  await shot(win, '58b-get-song')
+  await win.getByTestId('get-song-add').click()
+  await win.getByTestId('get-song-added').waitFor({ timeout: 5000 })
+  const toGet = await win.evaluate(() => window.resonance.playlists.list().then((l) => l.find((p) => p.name === 'Songs to get') ?? null))
+  const toGetEntries = toGet ? (await win.evaluate((id) => window.resonance.playlists.get(id), toGet.id)).entries : []
+  const addedText = await win.getByTestId('get-song-result').textContent()
+  const offers = await win.evaluate(() => ({ free: !!document.querySelector('[data-testid="get-song-free"]'), stores: document.querySelectorAll('[data-testid^="get-song-store-"]').length }))
+  check('…Add keeps it there as a song you don’t have yet, then offers a free download and five stores', toGetEntries.length === 1 && toGetEntries[0].trackId === null && toGetEntries[0].title === 'Night Drive' && toGetEntries[0].artist === 'Free Signal' && toGetEntries[0].album === 'Netlabel Sampler' && addedText === 'Night Drive is in Songs to get' && offers.free && offers.stores === 5, { addedText, offers, toGetEntries })
+  await sleep(300)
+  await shot(win, '58c-get-song-added')
+  const storeFrom = (await external()).length
+  await win.getByTestId('get-song-store-bandcamp').click()
+  const storeSent = await until(async () => {
+    const sent = (await external()).slice(storeFrom)
+    return sent.length ? sent : null
+  }, 3000)
+  check('…a store opens its own search for the song in the browser', JSON.stringify(storeSent) === JSON.stringify(['https://bandcamp.com/search?q=Free%20Signal%20Night%20Drive&item_type=t']), storeSent)
+  await win.getByTestId('get-song-free').click()
+  const freeDialog = await win.getByTestId('free-downloads').waitFor({ timeout: 3000 }).then(() => true, () => false)
+  const freeNone = await win.getByText('No free download found for this song').waitFor({ timeout: 10000 }).then(() => true, () => false)
+  check('…Find a free download looks for that one song, in the free downloads dialog', freeDialog && freeNone && !(await win.getByTestId('get-song').isVisible().catch(() => false)), { freeDialog, freeNone })
+  await win.keyboard.press('Escape')
+  await win.getByTestId('free-downloads').waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {})
+
+  // a song the library has takes its place at once; the playlist used last is offered first
+  const known = (await mainDb('SELECT id, title, artist_display AS artist FROM tracks WHERE id = ? AND missing = 0', glassTracks[0].id))[0]
+  await win.getByTestId('listen-get-song').click()
+  await win.getByTestId('get-song').waitFor({ timeout: 3000 })
+  const again = await getSongForm()
+  await win.getByTestId('get-song-title').fill(` ${known?.title ?? ''} `)
+  await win.getByTestId('get-song-artist').fill(`${known?.artist ?? ''}  `)
+  await win.getByTestId('get-song-add').click()
+  await win.getByTestId('get-song-added').waitFor({ timeout: 5000 })
+  const haveState = await win.evaluate(() => document.querySelector('[data-testid="get-song-added"]')?.getAttribute('data-have'))
+  const haveText = await win.getByTestId('get-song-result').textContent()
+  const haveEntries = toGet ? (await win.evaluate((id) => window.resonance.playlists.get(id), toGet.id)).entries : []
+  check('…a song the library has fills its place at once and the dialog says so; the playlist used last comes first', !!known && again.playlist === 'Songs to get' && haveState === 'true' && haveText === 'You already have this song' && haveEntries.length === 2 && haveEntries[1].trackId === known.id && !(await win.getByTestId('get-song-free').isVisible().catch(() => false)), { again, haveState, haveText, haveEntries, known })
+  await win.getByTestId('get-song-open').click()
+  const openedPlaylist = await win.waitForFunction((id) => location.hash === `#/playlist/${id}`, toGet?.id, { timeout: 3000 }).then(() => true, () => false)
+  check('…Go to playlist shows it', openedPlaylist && !(await win.getByTestId('get-song').isVisible().catch(() => false)))
+  if (toGet) await win.evaluate((id) => window.resonance.playlists.delete(id), toGet.id)
+  await go(win, '#/')
+  await sleep(300)
 
   // a page that asks to stay, as YouTube Music does while a song plays, can't stop the panel's buttons (D208)
   await app.evaluate(({ webContents }) => {

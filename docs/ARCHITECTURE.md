@@ -186,6 +186,15 @@ songs after 1.4.0, D208–D211:
    Widevine, D205): the panel's link opens the page in the browser.
 4. `media-started-playing` pauses Resonance's player and marks the view as the last player; Resonance's music
    starting pauses the view. A media key (`player:command` with `key: true`) goes to the last player.
+5. **Get this song** (after 1.6.0, D219–D221: `renderer/src/stores/getSong.ts`,
+   `renderer/src/components/listen/GetSongDialog.tsx`): the panel's button reads the song in the view from its
+   media session (`nowPlayingInListen`, on that click only; not while YouTube's player shows an ad), else takes
+   the last search, and opens the dialog.
+   *Add to playlist* creates "Songs to get" if needed, then `playlists.addMissing` → `PlaylistService.addMissing`
+   (a placeholder at the end, once per title and artist) and the matcher at once (`matchPlaceholders` in the
+   analytics worker), so a song the library has fills in before the dialog answers. *Find a free download*
+   opens the free downloads dialog for that entry (`openFreeDownloads`); the stores go through
+   `app.openStore` (D77) to the browser.
 
 **Playlist from a folder** (after 1.2.0, D201–D202)
 1. **+ → Playlist from a folder…** calls `playlists.fromFolder(null)`: main shows the folder dialog. **Library
@@ -543,6 +552,8 @@ interface ResonanceApi {
     importCommit(playlists: ImportCommitPlaylist[]): Promise<number[]>;   // after the review step
     previewRules(rules: SmartRules): Promise<RulesPreview>;          // live count while editing a smart playlist
     containing(trackId: number): Promise<number[]>;                  // marks "already there" in Add to playlist
+    addMissing(id: number, song: MissingSong): Promise<AddMissingResult | null>;  // Get this song (D219): a placeholder
+                                                                     // at the end, once; filled at once if the library has it
     onChanged(cb: (list: PlaylistSummary[]) => void): Unsubscribe;
   };
   search: { query(q: string): Promise<SearchResults> };            // ids by kind + top hit + tookMs (M3)
@@ -936,7 +947,10 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   buttons over the service's pages, a start screen with the last searches, a "didn't load" state with *Try
   again*; the globe in the player bar and the sidebar item open and close it. After 1.3.0 (D204–D205): the
   **YouTube Music / Spotify** switch above the search box, and on Spotify a note with *open this page there*.
-  After 1.4.0 (D210–D211): only the songs show, with the player and its ads.
+  After 1.4.0 (D210–D211): only the songs show, with the player and its ads. After 1.6.0 (D219–D221): **Get
+  this song** beside the switch: a dialog with the song's title and artist (from the song playing in the panel)
+  and a playlist; after *Add to playlist*, *Find a free download* and five stores, or "You already have this
+  song".
 - **Updates** (after 1.5.0, D213–D217): Settings → Updates has the **Update automatically** switch, a line
   saying where things stand (up to date and when it checked, downloading with its percent, ready, or why it
   failed), **What's new**, and **Check now** or **Restart now**. A ready update also shows above Settings in the
@@ -1018,7 +1032,7 @@ resonance/
          ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
          ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
          ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui  tagEditor
-         │           freeDownloads  listenOnline  updates
+         │           freeDownloads  listenOnline  getSong  updates
          ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
          ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
          │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  listen/  common/
@@ -1070,6 +1084,8 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     search addresses and YouTube Music's search page (`shared/listenOnline.test.ts`);
     folder playlists in `main/services/playlists.test.ts` (order, one per folder, later songs once, removed
     ones stay out, missing files, stop following, deleting).
+  - Get this song (D222): `addMissing` in `main/services/playlists.test.ts` (at the end, once, a song the
+    playlist plays, the same title by someone else, filled in from the library, smart and unknown playlists).
   - Updates (D218): versions, the schedule and error kinds (`shared/updates.test.ts`); the update service with
     a stand-in updater (`main/services/updates.test.ts`: switches, timeouts, stalled and damaged downloads,
     install on close and Restart now, nothing during shutdown, late answers dropped, the notice after an
@@ -1132,4 +1148,5 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | After 1.2.0 ✓ | **Listen online** (1.3.0): YouTube Music's own pages in a locked-down panel with Resonance's search box, one player at a time, media keys, just the music (D196–D200); **playlists from folders** that follow them (§5.9, D201–D202) |
 | After 1.3.0 ✓ | **YouTube Music / Spotify switch** (1.4.0): the panel searches either service; Spotify's pages for searching and browsing, its songs in the browser (D204–D207) |
 | After 1.4.0 ✓ | **Just the songs** (1.5.0): the panel shows only the songs, their player and its ads, through YouTube Music's own Songs filter and Spotify's Songs page; the panel's buttons work while a song plays, and YouTube Music's home scrolls again (D208–D212) |
+| After 1.6.0 ✓ | **Get this song** (1.7.0): a button in the Listen online panel keeps the song playing there in a playlist as a song you don't have, then offers a free download or five stores; never a download from the service (D219–D222) |
 | After 1.5.0 ✓ | **Updates from GitHub** (1.6.0): electron-updater with the app's GitHub releases, checks every 4 hours under the online switch, background download checked against its SHA-512, silent install when the app closes or with Restart now, Settings → Updates and the sidebar's Update ready (D213–D218) |

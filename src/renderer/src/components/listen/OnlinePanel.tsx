@@ -1,10 +1,11 @@
-import { ArrowLeft, ExternalLink, Home, RotateCw, Search, X } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Home, ListPlus, RotateCw, Search, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { t } from '@shared/i18n'
 import { LISTEN_SERVICES } from '@shared/listenOnline'
 import { cn } from '../../lib/util'
 import { clearRecentSearches, closeListenPanel, listenNav, setListenService, useListen, useListenPanelOpen, useListenService } from '../../stores/listenOnline'
+import { openGetSong } from '../../stores/getSong'
 import { IconButton } from '../common/controls'
 
 /**
@@ -54,22 +55,34 @@ export function OnlinePanel() {
           <X className="h-4 w-4" />
         </IconButton>
       </div>
-      <div role="group" aria-label={t('listen.service')} className="flex shrink-0 gap-2 px-4 pb-2.5" data-testid="listen-service">
-        {LISTEN_SERVICES.map((s) => (
-          <button
-            key={s}
-            type="button"
-            aria-pressed={service === s}
-            onClick={() => setListenService(s, words)}
-            className={cn(
-              'rounded-full px-3.5 py-1 text-[13px] font-semibold transition-colors',
-              service === s ? 'bg-fg text-bg' : 'bg-fg/[0.07] text-fg hover:bg-fg/[0.12]'
-            )}
-            data-testid={`listen-service-${s}`}
-          >
-            {t(`listen.services.${s}`)}
-          </button>
-        ))}
+      <div className="flex shrink-0 items-center gap-2 px-4 pb-2.5">
+        <div role="group" aria-label={t('listen.service')} className="flex shrink-0 gap-2" data-testid="listen-service">
+          {LISTEN_SERVICES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              aria-pressed={service === s}
+              onClick={() => setListenService(s, words)}
+              className={cn(
+                'rounded-full px-3.5 py-1 text-[13px] font-semibold transition-colors',
+                service === s ? 'bg-fg text-bg' : 'bg-fg/[0.07] text-fg hover:bg-fg/[0.12]'
+              )}
+              data-testid={`listen-service-${s}`}
+            >
+              {t(`listen.services.${s}`)}
+            </button>
+          ))}
+        </div>
+        {/* Get this song (D219): into a playlist, then a free download or a store; never from the service */}
+        <button
+          type="button"
+          onClick={() => void openGetSong()}
+          className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full py-1 pl-2.5 pr-3 text-[13px] font-semibold text-muted ring-1 ring-inset ring-line transition-colors hover:bg-fg/[0.07] hover:text-fg"
+          data-testid="listen-get-song"
+        >
+          <ListPlus className="h-3.5 w-3.5" aria-hidden />
+          {t('getSong.button')}
+        </button>
       </div>
       <form
         role="search"

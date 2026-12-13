@@ -118,6 +118,8 @@ export interface IpcDeps {
   listen: ListenOnline
   /** updates from the app's GitHub releases (D213) */
   updates: UpdateService
+  /** placeholders whose song is in the library now point at it (the matcher, in the analytics worker) */
+  matchMissing: () => Promise<void>
 }
 
 const none = z.tuple([])
@@ -289,7 +291,10 @@ export function registerIpc(deps: IpcDeps): void {
   handle('lyrics:setOffset', z.tuple([int.positive(), int.min(-60_000).max(60_000)]), (id, ms) => lyrics.setOffset(id, ms))
 
   handle('app:openStore', z.tuple([z.enum(STORES), z.string().trim().min(1).max(300)]), (store, query) => {
-    void shell.openExternal(STORE_URLS[store](encodeURIComponent(query)))
+    const url = STORE_URLS[store](encodeURIComponent(query))
+    // tests never open the browser
+    if (process.env.RESONANCE_TEST_HOOKS) testHooks.external.push(url)
+    else void shell.openExternal(url)
   })
   handle('app:version', none, () => app.getVersion())
   handle('app:storage', none, () => storage.usage())
@@ -405,7 +410,7 @@ const importCommitSchema = z
   .max(MAX_IMPORT_PLAYLISTS)
 
 /** Playlists (M7): CRUD, covers, M3U export, imports (parsed here, matched in the analytics worker). */
-function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion, folders, scanner, watcher }: IpcDeps): void {
+function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion, folders, scanner, watcher, matchMissing }: IpcDeps): void {
   const id = z.number().int().positive()
   const idList = z.array(id).max(20000)
   handle('playlists:list', none, () => playlists.list())
@@ -537,4 +542,16 @@ function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion, fol
     return { playlists: out, errors }
   })
   handle('playlists:importCommit', z.tuple([importCommitSchema]), (list) => playlists.importPlaylists(list as ImportCommitPlaylist[]))
+  const words = z.string().trim().min(1).max(200)
+  handle(
+    'playlists:addMissing',
+    z.tuple([id, z.object({ title: words, artist: words, album: z.string().trim().max(200).nullable() })]),
+    async (pid, song) => {
+      const r = playlists.addMissing(pid, song)
+      if (!r) return null
+      // a song the library already has fills its place at once (the import matcher, D76)
+      if (r.added) await matchMissing()
+      return { ...r, trackId: playlists.entryTrack(r.entryId) }
+    }
+  )
 }

@@ -4,6 +4,7 @@ import type {
   ImportCommitPlaylist,
   ImportItem,
   ImportSource,
+  MissingSong,
   PlaylistCreate,
   PlaylistDetail,
   PlaylistEntry,
@@ -13,6 +14,7 @@ import type {
   SmartRules
 } from '@shared/playlists'
 import { DEFAULT_SMART_RULES, MAX_IMPORT_ITEMS } from '@shared/playlists'
+import { normalize } from '@shared/core/normalize'
 import { compileRules, sanitizeRules } from './smartRules'
 
 /**
@@ -136,6 +138,9 @@ export class PlaylistService {
          VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`
       ),
       removeEntry: db.prepare<[number, number]>('DELETE FROM playlist_entries WHERE playlist_id = ? AND id = ?'),
+      entryTrack: db.prepare<[number], { t: number | null }>(
+        'SELECT e.track_id AS t FROM playlist_entries e JOIN tracks t ON t.id = e.track_id WHERE e.id = ? AND t.missing = 0'
+      ),
       setPos: db.prepare<[number, number]>('UPDATE playlist_entries SET pos = ? WHERE id = ?'),
       fill: db.prepare<[{ t: number; e: number }]>(
         'UPDATE playlist_entries SET track_id = @t WHERE id = @e AND track_id IS NULL AND EXISTS (SELECT 1 FROM tracks WHERE id = @t AND missing = 0)'
@@ -453,6 +458,34 @@ export class PlaylistService {
     )()
     if (ids.length) this.changed()
     return ids
+  }
+
+  /**
+   * Get this song (D219): a song you don't have, at the end of a manual playlist, as a placeholder (the matcher
+   * fills it in when the library has it). A song the playlist already holds, with or without its file (same
+   * title and artist), isn't added twice. Null when there is no such manual playlist.
+   */
+  addMissing(id: number, song: MissingSong): { entryId: number; added: boolean } | null {
+    const row = this.q.one.get(id)
+    if (!row || row.kind !== 'manual') return null
+    const clean = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, 500)
+    const title = clean(song.title)
+    const artist = clean(song.artist)
+    const album = clean(song.album ?? '') || null
+    if (!normalize(title)) return null
+    const same = this.q.entries.all(id).find((e) => normalize(e.title) === normalize(title) && normalize(e.artist) === normalize(artist))
+    if (same) return { entryId: same.id, added: false }
+    const now = this.now()
+    const pos = (this.q.maxPos.get(id)?.pos ?? -1) + 1
+    const entryId = Number(this.q.addPlaceholder.run(id, pos, title, artist || null, album, null, null, now).lastInsertRowid)
+    this.q.touch.run(now, id)
+    this.changed()
+    return { entryId, added: true }
+  }
+
+  /** The library song an entry plays, if it has one. */
+  entryTrack(entryId: number): number | null {
+    return this.q.entryTrack.get(entryId)?.t ?? null
   }
 
   /** The placeholders among these entries (songs not in the library), in the order given (free downloads, D186). */

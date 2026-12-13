@@ -6,6 +6,7 @@ import { ShortcutsSheet } from './components/common/ShortcutsSheet'
 import { PlaylistDialogs } from './components/playlists/PlaylistDialogs'
 import { TagEditorDialog } from './components/tags/TagEditorDialog'
 import { FreeDownloadsDialog } from './components/playlists/FreeDownloadsDialog'
+import { GetSongDialog } from './components/listen/GetSongDialog'
 import { MiniPlayer } from './components/mini/MiniPlayer'
 import { ListenOnlineHost } from './components/listen/ListenOnlineHost'
 import { PlaylistPage } from './pages/PlaylistPage'
@@ -248,6 +249,7 @@ function ShellBody() {
       <PlaylistDialogs />
       <TagEditorDialog />
       <FreeDownloadsDialog />
+      <GetSongDialog />
       <Toaster />
     </div>
   )

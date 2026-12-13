@@ -85,6 +85,24 @@ export interface M3uExportResult {
   skipped: number
 }
 
+/**
+ * A song heard in Listen online, kept in a playlist until it is in the library (Get this song, D219): title
+ * and artist as the user confirmed them.
+ */
+export interface MissingSong {
+  title: string
+  artist: string
+  album: string | null
+}
+
+export interface AddMissingResult {
+  entryId: number
+  /** false: the playlist already had this song (same title and artist), so nothing was added */
+  added: boolean
+  /** the library song in its place, when the library has it */
+  trackId: number | null
+}
+
 /** Stores the "Find in store" menu searches (D77). Resonance never downloads music itself. */
 export const STORES = ['bandcamp', 'qobuz', 'sevendigital', 'apple', 'amazon'] as const
 export type StoreId = (typeof STORES)[number]

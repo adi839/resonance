@@ -289,7 +289,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads, listen, updates: updating }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads, listen, updates: updating })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads, listen, updates: updating, matchMissing: fillPlaceholders })
 
     let wasScanning = false
     scanner.on('progress', (p) => {

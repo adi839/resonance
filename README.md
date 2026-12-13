@@ -35,7 +35,8 @@
 - 📋 **Playlists**: smart playlists, playlists that follow a folder, import from Spotify and other players,
   and free, legal downloads for the songs you're missing.
 - 🌐 **Listen online**: search for any song or artist on YouTube Music or Spotify, in a panel beside your
-  library that shows just the songs; YouTube Music plays them right there, free with its ads.
+  library that shows just the songs; YouTube Music plays them right there, free with its ads. **Get this
+  song** keeps one you like in a playlist and finds a free download or a store that sells it.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
 - 🔄 **Updates itself**: new versions come from this page's releases, download in the background and install
   when you close the app.
@@ -165,6 +166,11 @@ installer over it once.
   it remembers your choice): you see Spotify's own Songs page, just the songs. Spotify's songs
   don't play inside the app, because Spotify locks them with DRM that Resonance's browser doesn't have:
   *open this page there* (or ↗) opens the page in your browser, where they play.
+  **Get this song**, beside the switch, takes the song playing in the panel (or the one you type) and keeps it
+  in a playlist (*Songs to get* to start with) as a song you don't have yet, then offers **Find a free
+  download** and **Bandcamp, Qobuz, 7digital, Apple Music or Amazon Music**. When you add the song's file to
+  your music folders, it fills its place by itself; if you already have it, it's there at once. Resonance
+  never downloads from YouTube Music or Spotify.
 - **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,
   year, track or disc number, or right-click an album → **Edit album tags…** to change what all its songs
   share. Before anything is written, Resonance lists every file it will change and each change, old → new;
@@ -228,7 +234,9 @@ never touches the network. When they are on, only what a lookup needs is sent:
   songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them;
 - Listen online (only when you search or play there): YouTube, or Spotify when you switch to it, sees what
   you search and play, as on its website. Their cookies and cache are kept apart from the rest of the app;
-  **Settings → Listen online data → Clear** deletes them;
+  **Settings → Listen online data → Clear** deletes them. **Get this song** reads the title, artist and
+  album of the song playing in the panel (what Windows shows for it), only when you click it, and sends
+  them nowhere: a store you pick gets the artist and title in its search, in your browser;
 - updates (unless you turn off **Settings → Updates → Update automatically**): GitHub is asked for this
   repository's latest release, and a newer installer is downloaded from it. Nothing about you is sent.
 

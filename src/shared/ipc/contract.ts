@@ -45,7 +45,9 @@ import type {
   PlaylistSummary,
   RulesPreview,
   SmartRules,
-  StoreId
+  StoreId,
+  MissingSong,
+  AddMissingResult
 } from '../playlists'
 
 /**
@@ -107,6 +109,7 @@ export interface InvokeContract {
   'playlists:containing': [[trackId: number], number[]]
   'playlists:fromFolder': [[folder: string | null], FolderPlaylistResult | null]
   'playlists:unfollowFolder': [[id: number], void]
+  'playlists:addMissing': [[id: number, song: MissingSong], AddMissingResult | null]
   'app:version': [[], string]
   'app:showInFolder': [[trackId: number], void]
   'app:openStore': [[store: StoreId, query: string], void]
@@ -270,6 +273,11 @@ export interface ResonanceApi {
     previewRules(rules: SmartRules): Promise<RulesPreview>
     /** manual playlists that already contain the song */
     containing(trackId: number): Promise<number[]>
+    /**
+     * Get this song (D219): a song you don't have, at the end of a manual playlist, filled in at once if the
+     * library has it; null when there is no such manual playlist
+     */
+    addMissing(id: number, song: MissingSong): Promise<AddMissingResult | null>
     /**
      * A playlist with every song of a folder, that follows it (D201): a folder of the library, or null to
      * pick one (a folder outside the library becomes a music folder). null: cancelled, or not a folder of the library.
