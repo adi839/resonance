@@ -15,6 +15,7 @@ import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
 import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { toast } from '../stores/toast'
+import { listenNav } from '../stores/listenOnline'
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -148,6 +149,32 @@ function lastfmStatusText(s: OnlineStatus['lastfm']): string {
   return s.artists > 0 ? t('settings.lastfmDone', { count: s.artists }) : t('settings.lastfmWaiting')
 }
 
+/** Listen online's cookies, sign-in and cache (D199): cleared on request; the view starts afresh. */
+function ListenDataRow() {
+  const [busy, setBusy] = useState(false)
+  const clear = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await window.resonance.listen.clearData()
+      listenNav.reload()
+      toast(t('settings.listenDataCleared'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-5 flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-sm font-medium">{t('settings.listenData')}</div>
+        <div className="mt-0.5 text-xs text-muted">{t('settings.listenDataHint')}</div>
+      </div>
+      <Button variant="ghost" disabled={busy} onClick={() => void clear()} data-testid="listen-clear-data">
+        {t('settings.listenDataClear')}
+      </Button>
+    </div>
+  )
+}
+
 /** Online features (D46, D49): a master switch, then what each source may do. */
 function OnlineSection() {
   const online = useSettings((s) => s.settings?.online)
@@ -239,6 +266,14 @@ function OnlineSection() {
         disabled={!online.enabled || !online.freeDownloads}
         onChange={(v) => void update({ online: { losslessDownloads: v } })}
       />
+      <SwitchRow
+        label={t('settings.listenOnline')}
+        hint={t('settings.listenOnlineHint')}
+        checked={online.listenOnline}
+        disabled={!online.enabled}
+        onChange={(v) => void update({ online: { listenOnline: v } })}
+      />
+      <ListenDataRow />
     </Section>
   )
 }

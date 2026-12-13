@@ -190,3 +190,85 @@ describe('smart playlists', () => {
     expect(params).toEqual([1999, Math.floor(NOW / DAY)])
   })
 })
+
+describe('PlaylistService: playlists that follow a folder (D201)', () => {
+  function inFolder() {
+    const s = setup()
+    const path = (id: number, p: string): void => {
+      s.t.db.prepare('UPDATE tracks SET path = ? WHERE id = ?').run(p, id)
+    }
+    path(s.ids.a, 'C:\\Music\\Road Trip\\10 Bohemian Rhapsody.mp3')
+    path(s.ids.b, 'C:\\Music\\Road Trip\\2 Love of My Life.mp3')
+    path(s.ids.c, 'C:\\Music\\Road Trip\\Extra\\Señorita.mp3')
+    // a folder beside it whose name starts the same: not in it
+    path(s.ids.d, 'C:\\Music\\Road Trip Two\\Strobe.mp3')
+    return { ...s, path }
+  }
+
+  it('makes a playlist of every song in the folder and below it, in the folder’s order, named after it', () => {
+    const { svc, ids } = inFolder()
+    const r = svc.fromFolder('C:\\Music\\Road Trip')
+    expect(r).toMatchObject({ created: true, added: 3, playlist: { name: 'Road Trip', kind: 'manual', folder: 'C:\\Music\\Road Trip', trackCount: 3 } })
+    expect(svc.get(r.playlist.id)!.entries.map((e) => e.trackId)).toEqual([ids.b, ids.a, ids.c])
+  })
+
+  it('is one playlist per folder, whatever the case or a trailing separator', () => {
+    const { svc } = inFolder()
+    const first = svc.fromFolder('C:\\Music\\Road Trip')
+    expect(svc.fromFolder('c:\\music\\road trip\\')).toMatchObject({ created: false, added: 0, playlist: { id: first.playlist.id } })
+    expect(svc.list()).toHaveLength(1)
+  })
+
+  it('takes songs that turn up in the folder later, once; a song removed from it stays out', () => {
+    const { t, svc, ids, path, changes } = inFolder()
+    const p = svc.fromFolder('C:\\Music\\Road Trip').playlist
+    svc.removeEntries(p.id, [svc.get(p.id)!.entries.find((e) => e.trackId === ids.a)!.id])
+    const before = changes()
+    expect(svc.syncFolders()).toBe(0)
+    expect(changes()).toBe(before)
+    // a file saved into the folder, and one moved in from elsewhere in the library (it keeps its id)
+    const saved = t.track('New Song', 'Queen', null)
+    path(saved, 'C:\\Music\\Road Trip\\New Song.mp3')
+    path(ids.d, 'C:\\Music\\Road Trip\\Strobe.mp3')
+    expect(svc.syncFolders()).toBe(2)
+    expect(changes()).toBe(before + 1)
+    expect(svc.get(p.id)!.entries.map((e) => e.trackId)).toEqual([ids.b, ids.c, saved, ids.d])
+    expect(svc.syncFolders()).toBe(0)
+    // asked again from the folder: brought up to date, nothing new
+    expect(svc.fromFolder('C:\\Music\\Road Trip')).toMatchObject({ created: false, added: 0 })
+  })
+
+  it('an empty or new folder makes an empty playlist that fills as songs are found; missing files are not taken', () => {
+    const { t, svc, path } = inFolder()
+    const r = svc.fromFolder('D:\\New Music')
+    expect(r).toMatchObject({ created: true, added: 0, playlist: { name: 'New Music', trackCount: 0 } })
+    const found = t.track('Found', 'Queen', null)
+    path(found, 'D:\\New Music\\Found.mp3')
+    const gone = t.track('Gone', 'Queen', null)
+    path(gone, 'D:\\New Music\\Gone.mp3')
+    t.db.prepare('UPDATE tracks SET missing = 1 WHERE id = ?').run(gone)
+    expect(svc.syncFolders()).toBe(1)
+    expect(svc.get(r.playlist.id)!.entries.map((e) => e.trackId)).toEqual([found])
+  })
+
+  it('stops following its folder and keeps its songs; deleting it frees the folder', () => {
+    const { t, svc, path } = inFolder()
+    const p = svc.fromFolder('C:\\Music\\Road Trip').playlist
+    svc.unfollowFolder(p.id)
+    expect(svc.summaryOf(p.id)).toMatchObject({ folder: null, trackCount: 3 })
+    const later = t.track('Later', 'Queen', null)
+    path(later, 'C:\\Music\\Road Trip\\Later.mp3')
+    expect(svc.syncFolders()).toBe(0)
+    expect(svc.summaryOf(p.id)!.trackCount).toBe(3)
+    const again = svc.fromFolder('C:\\Music\\Road Trip')
+    expect(again).toMatchObject({ created: true, added: 4 })
+    svc.remove(again.playlist.id)
+    expect(t.db.prepare('SELECT COUNT(*) AS n FROM playlist_folder_seen').get()).toEqual({ n: 0 })
+    expect(svc.fromFolder('C:\\Music\\Road Trip')).toMatchObject({ created: true, added: 4 })
+  })
+
+  it('names a playlist after a drive when the folder is one', () => {
+    const { svc } = inFolder()
+    expect(svc.fromFolder('E:\\').playlist.name).toBe('E:')
+  })
+})

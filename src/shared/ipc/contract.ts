@@ -37,6 +37,7 @@ import type {
   ImportPreview,
   M3uExportResult,
   PlaylistCreate,
+  FolderPlaylistResult,
   PlaylistDetail,
   PlaylistPatch,
   PlaylistSummary,
@@ -102,6 +103,8 @@ export interface InvokeContract {
   'playlists:importCommit': [[playlists: ImportCommitPlaylist[]], number[]]
   'playlists:previewRules': [[rules: SmartRules], RulesPreview]
   'playlists:containing': [[trackId: number], number[]]
+  'playlists:fromFolder': [[folder: string | null], FolderPlaylistResult | null]
+  'playlists:unfollowFolder': [[id: number], void]
   'app:version': [[], string]
   'app:showInFolder': [[trackId: number], void]
   'app:openStore': [[store: StoreId, query: string], void]
@@ -121,6 +124,9 @@ export interface InvokeContract {
   'freeDownloads:chooseFolder': [[], string | null]
   'freeDownloads:resetFolder': [[], string]
   'freeDownloads:openFolder': [[], void]
+  'listen:home': [[], string | null]
+  'listen:openInBrowser': [[url: string], void]
+  'listen:clearData': [[], void]
 }
 
 /** Events (main → renderer). */
@@ -256,6 +262,13 @@ export interface ResonanceApi {
     previewRules(rules: SmartRules): Promise<RulesPreview>
     /** manual playlists that already contain the song */
     containing(trackId: number): Promise<number[]>
+    /**
+     * A playlist with every song of a folder, that follows it (D201): a folder of the library, or null to
+     * pick one (a folder outside the library becomes a music folder). null: cancelled, or not a folder of the library.
+     */
+    fromFolder(folder: string | null): Promise<FolderPlaylistResult | null>
+    /** the playlist stops following its folder; its songs stay */
+    unfollowFolder(id: number): Promise<void>
     onChanged(cb: (list: PlaylistSummary[]) => void): Unsubscribe
   }
   app: {
@@ -301,5 +314,14 @@ export interface ResonanceApi {
     /** back to "Resonance Downloads" in the Music folder */
     resetFolder(): Promise<string>
     openFolder(): Promise<void>
+  }
+  /** Listen online (D196): YouTube Music's own site in a locked-down <webview> */
+  listen: {
+    /** the page the view starts on; null when listening online isn't available */
+    home(): Promise<string | null>
+    /** the page the view shows, in the browser (YouTube's pages only) */
+    openInBrowser(url: string): Promise<void>
+    /** the view's cookies, sign-in and cache */
+    clearData(): Promise<void>
   }
 }

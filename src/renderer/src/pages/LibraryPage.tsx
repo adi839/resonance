@@ -1,4 +1,4 @@
-import { ChevronRight, FileUp, Folder as FolderIcon, FolderOpen, HardDrive, ListMusic, Plus, Sparkles } from 'lucide-react'
+import { ChevronRight, FileUp, Folder as FolderIcon, FolderOpen, HardDrive, ListMusic, ListPlus, Plus, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { sortKey } from '@shared/core/normalize'
@@ -6,7 +6,7 @@ import { t, type MessageKey } from '@shared/i18n'
 import type { AlbumRow, TrackRow } from '@shared/types'
 import { AlbumCard, ArtistCard, PlaylistCard, VirtualGrid } from '../components/cards/Cards'
 import { Button, PlayButton, Pill } from '../components/common/controls'
-import { createPlaylist, openImport, openSmartEditor, usePlaylists } from '../stores/playlists'
+import { createPlaylist, openImport, openSmartEditor, playlistFromFolder, useFolderPlaylist, usePlaylists } from '../stores/playlists'
 import { TrackList, type SortKey, type SortState } from '../components/tracks/TrackList'
 import { genreColor } from '../lib/genreColor'
 import { useLibrary } from '../stores/library'
@@ -227,6 +227,7 @@ function FoldersTab() {
   const tracks = useLibrary((s) => s.tracks)
   const current = params.get('path')
   const playingCtx = usePlayer((s) => (s.isPlaying && s.context?.type === 'folder' ? s.context.id : null))
+  const folderPlaylist = useFolderPlaylist(current)
 
   const view = useMemo(() => {
     if (!current) return null
@@ -313,7 +314,7 @@ function FoldersTab() {
           </span>
         ))}
       </nav>
-      <div className="px-8 pb-4">
+      <div className="flex items-center gap-4 px-8 pb-4">
         <PlayButton
           size="md"
           playing={playingCtx === current}
@@ -324,6 +325,19 @@ function FoldersTab() {
             else s.playContext({ ...ctx, trackIds: view.all.map((x) => x.id) })
           }}
         />
+        {/* a playlist with all of the folder's songs, that follows it (D201) */}
+        <Button
+          title={folderPlaylist ? undefined : t('library.makeFolderPlaylistHint')}
+          disabled={!folderPlaylist && view.all.length === 0}
+          onClick={() => {
+            if (folderPlaylist) navigate(`/playlist/${folderPlaylist.id}`)
+            else void playlistFromFolder(current).then((p) => p && navigate(`/playlist/${p.id}`))
+          }}
+          data-testid="folder-playlist"
+        >
+          {folderPlaylist ? <ListMusic className="h-4 w-4" /> : <ListPlus className="h-4 w-4" />}
+          {folderPlaylist ? t('library.openFolderPlaylist') : t('library.makeFolderPlaylist')}
+        </Button>
       </div>
       {view.subdirs.length > 0 && (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-1 px-6 pb-4">

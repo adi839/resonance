@@ -102,6 +102,8 @@ const api: ResonanceApi = {
     importCommit: (playlists) => invoke('playlists:importCommit', playlists),
     previewRules: (rules) => invoke('playlists:previewRules', rules),
     containing: (trackId) => invoke('playlists:containing', trackId),
+    fromFolder: (folder) => invoke('playlists:fromFolder', folder),
+    unfollowFolder: (id) => invoke('playlists:unfollowFolder', id),
     onChanged: (cb) => on('playlists:changed', cb)
   },
   app: {
@@ -136,6 +138,11 @@ const api: ResonanceApi = {
     chooseFolder: () => invoke('freeDownloads:chooseFolder'),
     resetFolder: () => invoke('freeDownloads:resetFolder'),
     openFolder: () => invoke('freeDownloads:openFolder')
+  },
+  listen: {
+    home: () => invoke('listen:home'),
+    openInBrowser: (url) => invoke('listen:openInBrowser', url),
+    clearData: () => invoke('listen:clearData')
   }
 }
 

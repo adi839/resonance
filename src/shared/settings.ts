@@ -1,6 +1,7 @@
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type NormalizationMode = 'off' | 'auto' | 'track' | 'album'
-export type RightPanel = 'queue' | 'lyrics' | 'info' | null
+/** the right column; 'online' is Listen online (D196), never reopened by itself at start */
+export type RightPanel = 'queue' | 'lyrics' | 'info' | 'online' | null
 
 export interface Settings {
   onboarded: boolean
@@ -32,6 +33,8 @@ export interface Settings {
     downloadFolder: string
     /** prefer FLAC when a source has it (much bigger files) */
     losslessDownloads: boolean
+    /** Listen online (D196): YouTube Music's own site in the sidebar, to search and play songs you don't have */
+    listenOnline: boolean
   }
   history: { paused: boolean }
   lyrics: { saveLrcFiles: boolean }
@@ -71,7 +74,8 @@ export const DEFAULT_SETTINGS: Settings = {
     contactUrl: '',
     freeDownloads: true,
     downloadFolder: '',
-    losslessDownloads: false
+    losslessDownloads: false,
+    listenOnline: true
   },
   history: { paused: false },
   lyrics: { saveLrcFiles: false },
@@ -97,7 +101,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 /** Settings whose values are a closed set (some nullable): a patch must name one of them. */
 const ENUMS: Record<string, readonly unknown[]> = {
   theme: ['dark', 'light', 'system'],
-  rightPanel: ['queue', 'lyrics', 'info', null],
+  rightPanel: ['queue', 'lyrics', 'info', 'online', null],
   normalization: ['off', 'auto', 'track', 'album']
 }
 

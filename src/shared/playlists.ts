@@ -17,8 +17,21 @@ export interface PlaylistSummary {
   coverTrackIds: number[]
   /** where an imported playlist came from */
   source: ImportSource | null
+  /** the folder it follows: songs that turn up there join it by themselves (D201) */
+  folder: string | null
   createdAt: number
   updatedAt: number
+}
+
+/** A playlist made from a folder (D201). */
+export interface FolderPlaylistResult {
+  playlist: PlaylistSummary
+  /** a new playlist; false: the folder already had one */
+  created: boolean
+  /** songs that joined it now */
+  added: number
+  /** the folder was new to the library: it became a music folder, and its songs join as the scan finds them */
+  scanning: boolean
 }
 
 /** One row of a playlist. `trackId` is null for a placeholder; the other fields say what the song is. */

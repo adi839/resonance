@@ -44,6 +44,50 @@ export async function addToPlaylist(id: number, trackIds: number[]): Promise<voi
   }
 }
 
+/**
+ * A playlist with every song of a folder, that follows it (D201): a folder of the library (Folders tab), or
+ * null to pick one. Returns the playlist to open; null when cancelled.
+ */
+export async function playlistFromFolder(folder: string | null): Promise<PlaylistSummary | null> {
+  let r: Awaited<ReturnType<typeof window.resonance.playlists.fromFolder>>
+  try {
+    r = await window.resonance.playlists.fromFolder(folder)
+  } catch {
+    r = null
+  }
+  if (!r) {
+    // cancelling the dialog says nothing; a folder of the page that can't be used does
+    if (folder != null) toast(t('playlists.fromFolderFailed'))
+    return null
+  }
+  const p = r.playlist
+  const s = usePlaylists.getState()
+  if (!s.byId.has(p.id)) apply([...s.list, p].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id - b.id))
+  if (r.scanning) {
+    toast(t('playlists.fromFolderScanning', { name: p.name }))
+    void window.resonance.folders.list().then((f) => useLibrary.getState().setFolders(f))
+  } else if (r.created) toast(t('playlists.fromFolderMade', { count: r.added, name: p.name }))
+  else if (r.added) toast(t('playlists.fromFolderJoined', { count: r.added, name: p.name }))
+  return p
+}
+
+/** Same folder, whatever the case or a trailing separator. */
+export function sameFolder(a: string, b: string): boolean {
+  const n = (p: string): string => p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase()
+  return n(a) === n(b)
+}
+
+/** A folder's own name ("C:\\Music\\Road Trip" → "Road Trip"). */
+export function folderName(folder: string): string {
+  const parts = folder.split(/[\\/]+/).filter(Boolean)
+  return parts[parts.length - 1] ?? folder
+}
+
+/** The playlist that follows this folder, if one does. */
+export function useFolderPlaylist(folder: string | null): PlaylistSummary | undefined {
+  return usePlaylists((s) => (folder ? s.list.find((p) => p.folder != null && sameFolder(p.folder, folder)) : undefined))
+}
+
 /** A new playlist holding these songs, named after what they came from (or the next default name). */
 export async function newPlaylistWith(trackIds: number[], name?: string): Promise<PlaylistSummary> {
   const p = await createPlaylist({ name, trackIds })

@@ -26,6 +26,7 @@ import type { StorageService } from '../services/storage'
 import type { MiniPlayer } from '../miniPlayer'
 import type { TagEditorService } from '../services/tagEditor'
 import type { FreeDownloadService } from '../services/freeDownloads'
+import type { ListenOnline } from '../listenOnline'
 import { FREE_MAX_DOWNLOADS, FREE_MAX_SEARCH, type FreeDownloadPick } from '@shared/freeDownloads'
 import { TAG_MAX_FILES, type TagWriteItem } from '@shared/tags'
 import { ImportFormatError, parsePlaylistFile } from '@shared/core/importParsers'
@@ -111,6 +112,8 @@ export interface IpcDeps {
   tags: TagEditorService
   /** free, legal downloads for placeholders (D186) */
   freeDownloads: FreeDownloadService
+  /** Listen online: YouTube Music in a locked-down <webview> (D196) */
+  listen: ListenOnline
 }
 
 const none = z.tuple([])
@@ -120,10 +123,12 @@ const int = z.number().int()
  * Test hooks (scripts/smoke.mjs): when set, exports go to this folder and file pickers return these files,
  * without dialogs.
  */
-export const testHooks: { exportDir: string | null; openFiles: string[] | null; pickFolder: string | null } = {
+export const testHooks: { exportDir: string | null; openFiles: string[] | null; pickFolder: string | null; external: string[] } = {
   exportDir: null,
   openFiles: null,
-  pickFolder: null
+  pickFolder: null,
+  /** pages the listening view handed to the browser (tests never open one) */
+  external: []
 }
 
 /** Files picked in an open dialog (or the test hook's). */
@@ -186,7 +191,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags, freeDownloads } = deps
+  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags, freeDownloads, listen } = deps
   registerPlaylistIpc(deps)
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
@@ -344,6 +349,12 @@ export function registerIpc(deps: IpcDeps): void {
     const dir = freeDownloads.status().folder
     if (await stat(dir).then((s) => s.isDirectory(), () => false)) await shell.openPath(dir)
   })
+
+  // Listen online (D196–D199): the renderer only learns the home page; pages leave the view only to the
+  // browser, and only YouTube's own
+  handle('listen:home', none, () => listen.home)
+  handle('listen:openInBrowser', z.tuple([z.string().min(1).max(2000)]), (url) => listen.openInBrowser(url))
+  handle('listen:clearData', none, () => listen.clearData())
 }
 
 const ruleSchema = z.object({
@@ -380,7 +391,7 @@ const importCommitSchema = z
   .max(MAX_IMPORT_PLAYLISTS)
 
 /** Playlists (M7): CRUD, covers, M3U export, imports (parsed here, matched in the analytics worker). */
-function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion }: IpcDeps): void {
+function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion, folders, scanner, watcher }: IpcDeps): void {
   const id = z.number().int().positive()
   const idList = z.array(id).max(20000)
   handle('playlists:list', none, () => playlists.list())
@@ -407,6 +418,36 @@ function registerPlaylistIpc({ playlists, covers, analytics, libraryVersion }: I
   handle('playlists:addTracks', z.tuple([id, idList]), (pid, ids) => playlists.addTracks(pid, ids))
   handle('playlists:removeEntries', z.tuple([id, idList]), (pid, ids) => playlists.removeEntries(pid, ids))
   handle('playlists:moveEntries', z.tuple([id, idList, id.nullable()]), (pid, ids, before) => playlists.moveEntries(pid, ids, before))
+  // Playlist from a folder (D201): a folder of the library (the Folders tab), or one picked in a dialog
+  handle('playlists:fromFolder', z.tuple([z.string().min(1).max(4000).nullable()]), async (given) => {
+    let folder: string | null = given
+    if (folder == null) {
+      folder = testHooks.pickFolder
+      if (!folder) {
+        const win = appWindow()
+        const opts: Electron.OpenDialogOptions = { title: 'Choose a folder for the playlist', properties: ['openDirectory'] }
+        const res = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
+        folder = res.canceled || !res.filePaths.length ? null : res.filePaths[0]
+      }
+    } else if (!isAbsolute(folder) || !folders.covers(folder)) {
+      // a path from the page itself: only a folder whose songs are already in the library
+      return null
+    }
+    if (!folder || !isAbsolute(folder)) return null
+    folder = resolve(folder)
+    if (!(await stat(folder).then((s) => s.isDirectory(), () => false))) return null
+    let scanning = false
+    if (!folders.covers(folder)) {
+      // picked outside the library: it becomes a music folder, like Add folder; its songs join the playlist
+      // as the scan finds them
+      if (!folders.add(folder)) return null
+      scanner.scan(false)
+      await watcher.sync(folders.enabled().map((f) => f.path))
+      scanning = true
+    }
+    return { ...playlists.fromFolder(folder), scanning }
+  })
+  handle('playlists:unfollowFolder', z.tuple([id]), (pid) => playlists.unfollowFolder(pid))
   handle('playlists:previewRules', z.tuple([rulesSchema]), (rules) => playlists.preview(rules as SmartRules))
   handle('playlists:containing', z.tuple([id]), (trackId) => playlists.containing(trackId))
 

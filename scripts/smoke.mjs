@@ -155,6 +155,30 @@ const freeMock = createServer((req, res) => {
 })
 await new Promise((r) => freeMock.listen(0, '127.0.0.1', r))
 const freeUrl = `http://127.0.0.1:${freeMock.address().port}`
+/* Mock music service for Listen online (D196): a home page and a search page, each with a song to play and
+   a stand-in for YouTube Music's top bar (the panel hides it, D200). Tests never reach the real one. */
+const ytmPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
+<body style="background:#111;color:#eee;font:16px sans-serif;margin:0"><ytmusic-nav-bar style="display:flex;height:64px">Top bar</ytmusic-nav-bar>
+<div style="padding:24px">${body}</div></body></html>`
+const ytmMock = createServer((req, res) => {
+  const u = new URL(req.url, 'http://mock')
+  if (u.pathname === '/ytm/song.mp3') {
+    const data = readFileSync(freeSong)
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': data.length })
+    return res.end(data)
+  }
+  res.writeHead(u.pathname.startsWith('/ytm') ? 200 : 404, { 'content-type': 'text/html' })
+  if (u.pathname === '/ytm/search') {
+    return res.end(ytmPage('Search', `<h1 id="q">Results for ${(u.searchParams.get('q') ?? '').replace(/[<>&]/g, '')}</h1><audio id="a" src="/ytm/song.mp3" controls></audio>`))
+  }
+  if (u.pathname === '/ytm/' || u.pathname === '/ytm') {
+    return res.end(ytmPage('Mock music', `<h1>Mock music home</h1><audio id="a" src="/ytm/song.mp3" controls></audio>
+      <p><a id="out" href="https://example.org/elsewhere">elsewhere</a> <a id="tab" href="https://example.org/tab" target="_blank">tab</a></p>`))
+  }
+  res.end()
+})
+await new Promise((r) => ytmMock.listen(0, '127.0.0.1', r))
+const ytmHome = `http://127.0.0.1:${ytmMock.address().port}/ytm/`
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -175,7 +199,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -1621,6 +1645,173 @@ if (tagRow) {
   check('the copy goes away again, and the fixture song never changed', !!tagGone && fileHash(tagSource) === sourceHash)
 }
 
+/* ───────── 3m. Listen online (D196–D200): YouTube Music's pages in a side panel (here, a local mock) ───────── */
+{
+  const viewUrl = () => win.evaluate(() => document.querySelector('webview')?.getURL() ?? null)
+  const guest = (code) => win.evaluate(([c]) => document.querySelector('webview').executeJavaScript(c, true), [code])
+  // the view's sound only (Resonance's own player is left as it is)
+  const muteView = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().forEach((w) => w.getType() === 'webview' && w.setAudioMuted(true)))
+  const external = () => app.evaluate(() => globalThis.__resonance.testHooks.external.slice())
+  const urlHas = (part, timeout = 8000) => win.waitForFunction((p) => document.querySelector('webview')?.getURL?.().includes(p), part, { timeout }).then(() => true, () => false)
+
+  await go(win, '#/')
+  await win.getByTestId('sidebar-listen').click()
+  await win.getByTestId('listen-panel').waitFor({ timeout: 5000 })
+  await sleep(500)
+  const start = await win.evaluate(() => ({ start: !!document.querySelector('[data-testid="listen-start"]'), view: !!document.querySelector('webview'), focus: document.activeElement?.getAttribute('data-testid') }))
+  check('Listen online opens beside the page at its own search box; nothing loads before a search', start.start && !start.view && start.focus === 'listen-search', start)
+  await win.getByTestId('listen-search').fill('Ian  Amuly')
+  await win.keyboard.press('Enter')
+  const searched = await urlHas('/ytm/search?q=Ian+Amuly')
+  await muteView()
+  await sleep(800)
+  check('its search box searches the service, in the panel', searched, await viewUrl())
+  const box = await win.evaluate(() => {
+    const h = document.querySelector('[data-testid="listen-host"]').getBoundingClientRect()
+    const a = document.querySelector('[data-testid="listen-area"]').getBoundingClientRect()
+    const main = document.querySelector('main').getBoundingClientRect()
+    return { h: [h.left, h.top, h.width, h.height].map(Math.round), a: [a.left, a.top, a.width, a.height].map(Math.round), mainRight: Math.round(main.right) }
+  })
+  check('the view sits over the panel, beside the page', JSON.stringify(box.h) === JSON.stringify(box.a) && box.h[0] >= box.mainRight && box.h[2] >= 370, box)
+  const inside = await guest('JSON.stringify({ node: typeof require + typeof process, api: typeof window.resonance, bar: getComputedStyle(document.querySelector("ytmusic-nav-bar")).display })')
+  check('the page runs without Node or the app’s API, and the service’s own top bar is hidden (just the music)', inside === JSON.stringify({ node: 'undefinedundefined', api: 'undefined', bar: 'none' }), inside)
+  await shot(win, '58-listen-online')
+
+  // one player at a time (D198)
+  await store((s, [ids]) => s.playContext({ type: 'album', id: 'listen-test', name: 'Glass Gardens', trackIds: ids }, 0), glassTracks.map((t) => t.id))
+  const resPlays = await until(async () => (await P()).isPlaying, 4000)
+  await guest('document.getElementById("a").play()')
+  const resPaused = await until(async () => !(await P()).isPlaying, 5000)
+  check('music in the view pauses Resonance’s', !!resPlays && !!resPaused)
+  const send = (cmd) => app.evaluate((_e, c) => globalThis.__resonance.desktop.opts.send(c), cmd)
+  await sleep(400)
+  await send({ type: 'toggle', key: true })
+  await sleep(700)
+  const keyPaused = await guest('document.getElementById("a").paused')
+  check('the play/pause media key goes to the view while its music was the last to start', keyPaused === true && !(await P()).isPlaying, keyPaused)
+  await guest('document.getElementById("a").play()')
+  await sleep(500)
+  await store((s) => s.play())
+  const viewPaused = await until(async () => (await guest('document.getElementById("a").paused')) === true, 4000)
+  await send({ type: 'toggle', key: true })
+  await sleep(600)
+  check('Resonance playing pauses the view, and takes the media keys back', !!viewPaused && !(await P()).isPlaying)
+
+  // pages elsewhere go to the browser (recorded in tests), never into the view; files go nowhere
+  await win.getByTestId('listen-home').click()
+  await urlHas('/ytm/', 5000)
+  await sleep(500)
+  await guest('document.getElementById("out").click()')
+  await sleep(700)
+  await guest('document.getElementById("tab").click()')
+  await sleep(700)
+  await guest('for (let i = 0; i < 6; i++) window.open("https://example.org/flood" + i)')
+  await sleep(700)
+  await guest('location.href = "file:///C:/Windows/win.ini"')
+  await sleep(700)
+  const ext = await external()
+  const stillHome = (await viewUrl()).startsWith(ytmHome)
+  check('links elsewhere open in the browser, not in the view (at most a few at once); file links go nowhere', ext.includes('https://example.org/elsewhere') && ext.includes('https://example.org/tab') && ext.filter((u) => u.includes('/flood')).length <= 1 && !ext.some((u) => u.startsWith('file:')) && stillHome, ext)
+
+  // closed, the panel hides the view; its music goes on and the player bar says so
+  await guest('document.getElementById("a").play()')
+  await sleep(500)
+  await win.getByTestId('listen-close').click()
+  await sleep(900)
+  const closed = await win.evaluate(() => ({ vis: getComputedStyle(document.querySelector('[data-testid="listen-host"]')).visibility, tint: document.querySelector('[data-testid="listen-toggle"]')?.className.includes('text-accent') }))
+  const goesOn = await guest('!document.getElementById("a").paused')
+  check('closing the panel hides the view; its music goes on, and the player bar’s button shows it', closed.vis === 'hidden' && closed.tint && goesOn === true, { ...closed, goesOn })
+  await guest('document.getElementById("a").pause()')
+
+  // Search: the same words online
+  await go(win, '#/search?q=aurelia')
+  await win.getByTestId('search-online').click()
+  const fromSearch = await urlHas('/ytm/search?q=aurelia', 5000)
+  check('Search → Search online: the same words in the panel', fromSearch && (await win.getByTestId('listen-search').inputValue()) === 'aurelia', await viewUrl())
+  await go(win, '#/search?q=zzqqxx')
+  check('no results in the library: a Search online button', await win.getByTestId('search-online-empty').isVisible().catch(() => false))
+
+  // dialogs and menus sit above the view
+  await win.locator('[data-testid="listen-panel"] h2').click()
+  await win.keyboard.press('?')
+  await sleep(600)
+  const topEl = await win.evaluate(() => {
+    const a = document.querySelector('[data-testid="listen-area"]').getBoundingClientRect()
+    const el = document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2)
+    return el?.closest('[data-testid="listen-host"]') ? 'view' : el?.tagName ?? null
+  })
+  check('a dialog covers the view', topEl !== 'view' && !!(await win.$('[role="dialog"]')), topEl)
+  await win.keyboard.press('Escape')
+  await sleep(300)
+
+  // its own switch, and online services: off, the view and its buttons go
+  await win.evaluate(() => window.resonance.settings.set({ online: { listenOnline: false } }))
+  await sleep(800)
+  const gone = await win.evaluate(() => ['webview', '[data-testid="sidebar-listen"]', '[data-testid="listen-panel"]', '[data-testid="listen-toggle"]'].every((s) => !document.querySelector(s)))
+  await win.evaluate(() => window.resonance.settings.set({ online: { listenOnline: true } }))
+  await sleep(800)
+  const backAtStart = await win.evaluate(() => !!document.querySelector('[data-testid="listen-start"]') && !document.querySelector('webview'))
+  await win.evaluate(() => window.resonance.settings.set({ online: { enabled: false } }))
+  await sleep(800)
+  const offline = await win.evaluate(() => !document.querySelector('webview') && !document.querySelector('[data-testid="listen-toggle"]'))
+  await win.evaluate(() => window.resonance.settings.set({ online: { enabled: true } }))
+  check('switched off (or online services off): no view, no panel, no buttons; on again: the search box', gone && backAtStart && offline, { gone, backAtStart, offline })
+  await win.evaluate(() => window.resonance.settings.set({ ui: { rightPanel: null } }))
+  await sleep(300)
+}
+
+/* ───────── 3n. A playlist from a folder (D201): all its songs, and later ones join by themselves ───────── */
+{
+  const lowHum = join(library, 'The Low Hum - Paper Satellites')
+  await go(win, `#/library/folders?path=${encodeURIComponent(lowHum)}`)
+  await win.getByTestId('folder-playlist').click()
+  await win.getByTestId('playlist-folder').waitFor({ timeout: 8000 }).catch(() => {})
+  const made = await plApi((api) => api.list())
+  const lowPl = made.find((p) => p.folder && p.name === 'The Low Hum - Paper Satellites')
+  const lowDetail = lowPl ? await plApi((api, [id]) => api.get(id), lowPl.id) : null
+  const lowOrder = lowDetail?.entries.map((e) => e.title) ?? []
+  check('Folders → Make a playlist: every song of the folder, in its order, named after it, following it', !!lowPl && lowPl.trackCount === 3 && lowOrder.join() === 'Static Bloom,Orbit Lines,Low Signal' && (await win.getByTestId('playlist-folder').textContent())?.includes('The Low Hum'), { lowPl: lowPl && { name: lowPl.name, n: lowPl.trackCount, folder: lowPl.folder }, lowOrder })
+  await shot(win, '59-folder-playlist')
+  await go(win, `#/library/folders?path=${encodeURIComponent(lowHum)}`)
+  const again = await win.getByTestId('folder-playlist').textContent()
+  check('the folder’s button opens its playlist after that (one per folder)', again?.includes('Open its playlist'), again)
+
+  // a folder outside the library: picked in the dialog, it becomes a music folder; its songs join as they're found
+  const roadDir = join(root, '.test-data', 'folder-playlist', 'Road Songs')
+  rmSync(join(root, '.test-data', 'folder-playlist'), { recursive: true, force: true })
+  mkdirSync(roadDir, { recursive: true })
+  copyFileSync(join(library, 'Loose', 'Lumen - Afterglow.mp3'), join(roadDir, '01 Afterglow.mp3'))
+  await app.evaluate((_e, dir) => { globalThis.__resonance.testHooks.pickFolder = dir }, roadDir)
+  await win.getByTestId('sidebar-create').click()
+  await win.getByTestId('create-from-folder').click()
+  const toastSeen = await win.getByText('is now one of your music folders').first().waitFor({ timeout: 5000 }).then(() => true, () => false)
+  const roadOf = () => plApi((api) => api.list()).then((l) => l.find((p) => p.name === 'Road Songs' && p.folder) ?? null)
+  const road1 = await until(async () => { const p = await roadOf(); return p && p.trackCount === 1 ? p : null }, 30000, 400)
+  const folders1 = await win.evaluate(() => window.resonance.folders.list())
+  check('+ → Playlist from a folder: a folder outside the library becomes a music folder, and its songs fill the playlist', toastSeen && !!road1 && folders1.some((f) => f.path === roadDir), { toastSeen, road1: road1 && road1.trackCount, folders: folders1.map((f) => f.path) })
+  copyFileSync(join(library, 'Loose', '03 - Ghost Artist - Midnight Static.mp3'), join(roadDir, '02 Midnight Static.mp3'))
+  const road2 = await until(async () => { const p = await roadOf(); return p && p.trackCount === 2 ? p : null }, 30000, 400)
+  check('a song saved into the folder later joins its playlist by itself', !!road2, road2 ?? (await roadOf()))
+
+  // stop following: the songs stay, new ones don't join
+  await go(win, `#/playlist/${road2?.id ?? road1?.id}`)
+  await win.getByTestId('playlist-more').click()
+  await win.getByTestId('menu-unfollow-folder').click()
+  await sleep(500)
+  copyFileSync(join(library, 'Loose', 'Lumen - Afterglow.mp3'), join(roadDir, '03 Afterglow Again.mp3'))
+  const third = await until(async () => (await win.evaluate(async () => (await window.resonance.library.getTracks(0, 5000)).rows.map((t) => t.path))).find((p) => p.endsWith('03 Afterglow Again.mp3')), 30000, 400)
+  await sleep(1500)
+  const unfollowed = await plApi((api) => api.list()).then((l) => l.find((p) => p.name === 'Road Songs'))
+  check('Stop following the folder: its songs stay, songs added later don’t join', !!third && unfollowed?.folder === null && unfollowed?.trackCount === 2, unfollowed && { folder: unfollowed.folder, n: unfollowed.trackCount })
+
+  // put things back for the restart checks
+  await app.evaluate(() => { globalThis.__resonance.testHooks.pickFolder = null })
+  for (const p of [lowPl, unfollowed]) if (p) await plApi((api, [id]) => api.delete(id), p.id)
+  const roadFolder = (await win.evaluate(() => window.resonance.folders.list())).find((f) => f.path === roadDir)
+  if (roadFolder) await win.evaluate((id) => window.resonance.folders.remove(id), roadFolder.id)
+  rmSync(join(root, '.test-data', 'folder-playlist'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+}
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
@@ -1660,6 +1851,12 @@ await Promise.race([closed, sleep(10000)])
   check('playlists survive a restart', pl2.length === (report.data.playlists?.length ?? -1) && pl2.some((p) => p.name === 'Road Trip'), pl2.map((p) => p.name))
   check('restores the queue, shuffle order and settings', r.shuffle && r.order.join() === savedState.order.join() && r.cursor === savedState.cursor && r.priority.join() === savedState.priority.join() && r.history.length === savedState.history.length, { order: [savedState.order, r.order], priority: [savedState.priority, r.priority] })
   void restored
+  // Listen online starts at its search box again, with the last searches (kept on this computer only)
+  await win2.getByTestId('listen-toggle').click()
+  await win2.getByTestId('listen-start').waitFor({ timeout: 5000 }).catch(() => {})
+  const recent2 = await win2.getByTestId('listen-recent').allTextContents().catch(() => [])
+  check('Listen online starts at its search box after a restart, with the last searches', !(await win2.$('webview')) && recent2.join('|') === 'aurelia|Ian Amuly', recent2)
+  await win2.getByTestId('listen-close').click()
   await shot(win2, '15-restored')
   const quitEv = await app2.evaluate(() => globalThis.__resonance.db.prepare('SELECT * FROM play_events ORDER BY id DESC LIMIT 1').get())
   check('the song playing at quit is logged before the app closes', quitEv && quitEv.end_reason === 'quit' && quitEv.track_id === savedState.currentId && quitEv.ms_listened >= 1000, quitEv)
@@ -1683,6 +1880,7 @@ await Promise.race([closed, sleep(10000)])
 
 lrclib.close()
 freeMock.close()
+ytmMock.close()
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 console.log(`\n${report.checks.length - failed}/${report.checks.length} checks passed — screenshots in .test-data/smoke`)
 process.exit(failed ? 1 : 0)

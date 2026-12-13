@@ -7,6 +7,7 @@ import { PlaylistDialogs } from './components/playlists/PlaylistDialogs'
 import { TagEditorDialog } from './components/tags/TagEditorDialog'
 import { FreeDownloadsDialog } from './components/playlists/FreeDownloadsDialog'
 import { MiniPlayer } from './components/mini/MiniPlayer'
+import { ListenOnlineHost } from './components/listen/ListenOnlineHost'
 import { PlaylistPage } from './pages/PlaylistPage'
 import { Toaster } from './components/common/Toaster'
 import { PlayerBar } from './components/layout/PlayerBar'
@@ -161,7 +162,18 @@ function useShortcuts(): void {
   }, [navigate])
 }
 
+/** The app, and the Listen online view (D196) beside it in every layout, so its music never stops on a switch
+ * of page or panel. */
 function Shell() {
+  return (
+    <>
+      <ShellBody />
+      <ListenOnlineHost />
+    </>
+  )
+}
+
+function ShellBody() {
   const outlet = useOutlet()
   const location = useLocation()
   const onboarded = useSettings((s) => s.settings?.onboarded ?? true)

@@ -125,7 +125,7 @@ export interface PlayContext {
   trackIds: number[]
 }
 
-export type PlayerCommand =
+export type PlayerCommand = (
   | { type: 'toggle' }
   | { type: 'play' }
   | { type: 'pause' }
@@ -134,6 +134,10 @@ export type PlayerCommand =
   | { type: 'seek'; ms: number }
   | { type: 'volume'; value: number }
   | { type: 'stop' }
+) & {
+  /** from a global media key: it goes to whichever player is in use, Listen online's too (D198) */
+  key?: boolean
+}
 
 /** Saved between restarts (DECISIONS D34). `queue` is the full queue core state (shared/core/queue.ts). */
 export interface PersistedPlayerState {

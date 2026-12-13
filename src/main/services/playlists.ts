@@ -1,5 +1,6 @@
 import type { DB } from '../db/connection'
 import type {
+  FolderPlaylistResult,
   ImportCommitPlaylist,
   ImportItem,
   ImportSource,
@@ -32,9 +33,31 @@ interface PlaylistRow {
   rules_json: string | null
   custom_cover_hash: string | null
   source: ImportSource | null
+  folder_path: string | null
   created_at: number
   updated_at: number
 }
+
+/** "C:\Music\Road" → "C:\Music\Road\" (the separator the path itself uses). */
+function folderPrefix(folder: string): string {
+  if (/[\\/]$/.test(folder)) return folder
+  return folder + (folder.includes('\\') ? '\\' : '/')
+}
+
+/** The folder's own name, for the playlist ("C:\Music\Road Trip" → "Road Trip"; a drive: "D:"). */
+export function folderName(folder: string): string {
+  const parts = folder.split(/[\\/]+/).filter(Boolean)
+  return parts[parts.length - 1] ?? folder
+}
+
+/** Same folder, whatever the case or a trailing separator (Windows paths). */
+export function sameFolder(a: string, b: string): boolean {
+  const n = (p: string): string => p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase()
+  return n(a) === n(b)
+}
+
+/** Files in a folder's order: "2 Song" before "10 Song". */
+const byPath = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
 const SMART_TTL_MS = 60_000
 export const MAX_PLAYLIST_ENTRIES = 10_000
@@ -128,7 +151,18 @@ export class PlaylistService {
       ),
       exportIds: db.prepare<[string], { path: string; title: string; artist: string; ms: number }>(
         'SELECT t.path AS path, t.title AS title, t.artist_display AS artist, t.duration_ms AS ms FROM json_each(?) j JOIN tracks t ON t.id = j.value ORDER BY j.key'
-      )
+      ),
+      following: db.prepare<[], { id: number; folder: string }>(
+        "SELECT id, folder_path AS folder FROM playlists WHERE folder_path IS NOT NULL AND kind = 'manual' ORDER BY id"
+      ),
+      // songs in a folder or below it; lower() on both sides, so the comparison is SQLite's own either way
+      inFolder: db.prepare<[{ prefix: string }], { id: number; path: string }>(
+        'SELECT id, path FROM tracks WHERE missing = 0 AND substr(lower(path), 1, length(@prefix)) = lower(@prefix)'
+      ),
+      seen: db.prepare<[number], { id: number }>('SELECT track_id AS id FROM playlist_folder_seen WHERE playlist_id = ?'),
+      markSeen: db.prepare<[number, number]>('INSERT OR IGNORE INTO playlist_folder_seen (playlist_id, track_id) VALUES (?, ?)'),
+      setFolder: db.prepare<[string | null, number, number]>('UPDATE playlists SET folder_path = ?, updated_at = ? WHERE id = ?'),
+      forgetSeen: db.prepare<[number]>('DELETE FROM playlist_folder_seen WHERE playlist_id = ?')
     }
   }
 
@@ -191,6 +225,7 @@ export class PlaylistService {
       kind: row.kind,
       coverHash: row.custom_cover_hash,
       source: row.source,
+      folder: row.folder_path,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
@@ -428,6 +463,60 @@ export class PlaylistService {
       .all(JSON.stringify(entryIds))
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
       .map((r) => ({ entryId: r.id, title: r.title, artist: r.artist, album: r.album, durationMs: r.ms, isrc: r.isrc }))
+  }
+
+  /**
+   * A playlist from a folder (D201): every song in it and below it, in the folder's order, named after the
+   * folder. It follows the folder: songs that turn up there later join it (syncFolders). One playlist per
+   * folder: asked again, the folder's playlist is brought up to date and returned.
+   */
+  fromFolder(folder: string): Omit<FolderPlaylistResult, 'scanning'> {
+    const existing = this.q.following.all().find((r) => sameFolder(r.folder, folder))
+    if (existing) {
+      const added = this.db.transaction(() => this.takeNew(existing.id, existing.folder))()
+      if (added) this.changed()
+      return { playlist: this.summaryOf(existing.id)!, created: false, added }
+    }
+    const now = this.now()
+    const name = folderName(folder).slice(0, MAX_NAME) || this.defaultName('manual')
+    const { id, added } = this.db.transaction(() => {
+      const pid = Number(this.q.insert.run(name, null, 'manual', null, null, now, now).lastInsertRowid)
+      this.q.setFolder.run(folder, now, pid)
+      return { id: pid, added: this.takeNew(pid, folder) }
+    })()
+    this.changed()
+    return { playlist: this.summaryOf(id)!, created: true, added }
+  }
+
+  /** Songs in the folder the playlist hasn't taken yet join it at the end, in the folder's order. */
+  private takeNew(id: number, folder: string): number {
+    const seen = new Set(this.q.seen.all(id).map((r) => r.id))
+    const fresh = this.q.inFolder.all({ prefix: folderPrefix(folder) }).filter((r) => !seen.has(r.id))
+    if (!fresh.length) return 0
+    fresh.sort((a, b) => byPath.compare(a.path, b.path) || a.id - b.id)
+    for (const r of fresh) this.q.markSeen.run(id, r.id)
+    const { added } = this.insertTracks(id, fresh.map((r) => r.id), true)
+    if (added) this.q.touch.run(this.now(), id)
+    return added
+  }
+
+  /** After the library changed: songs new to followed folders join their playlists. Returns how many. */
+  syncFolders(): number {
+    const following = this.q.following.all()
+    if (!following.length) return 0
+    const added = this.db.transaction(() => following.reduce((n, r) => n + this.takeNew(r.id, r.folder), 0))()
+    if (added) this.changed()
+    return added
+  }
+
+  /** The playlist stops following its folder; its songs stay. */
+  unfollowFolder(id: number): void {
+    const changed = this.db.transaction(() => {
+      const n = this.q.setFolder.run(null, this.now(), id).changes
+      this.q.forgetSeen.run(id)
+      return n
+    })()
+    if (changed) this.changed()
   }
 
   /** Placeholders whose song has turned up in the library (the worker matched them). */

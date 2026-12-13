@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, net } from 'electron'
+import { app, BrowserWindow, nativeTheme, net, shell } from 'electron'
 import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import scannerWorkerPath from './workers/scanner.worker?modulePath'
@@ -19,6 +19,8 @@ import { NetClient } from './net/netClient'
 import { IA_BASE, InternetArchiveClient } from './net/internetArchive'
 import { CCMIXTER_BASE, CcMixterClient } from './net/ccmixter'
 import { FreeDownloadService } from './services/freeDownloads'
+import { ListenOnline } from './listenOnline'
+import { YTM_HOME } from '@shared/listenOnline'
 import { EnrichmentService } from './services/enrichment'
 import { StorageService } from './services/storage'
 import { MiniPlayer } from './miniPlayer'
@@ -85,6 +87,8 @@ if (!app.requestSingleInstanceLock()) {
     db = openDatabase(paths.db, { migrate: true })
     const repo = new LibraryRepo(db)
     const settings = new SettingsService(db)
+    // Listen online's panel never opens by itself: YouTube Music loads only when the user opens it (D196)
+    if (settings.get().ui.rightPanel === 'online') settings.set({ ui: { rightPanel: null } })
     const folders = new FolderService(db)
     const search = new SearchService(db)
     scanner = new ScannerController(scannerWorkerPath, { dbPath: paths.db, coversDir: paths.covers })
@@ -228,6 +232,14 @@ if (!app.requestSingleInstanceLock()) {
       log: (msg) => console.warn(msg)
     })
     const downloads = freeDownloads
+    // Listen online (D196): YouTube Music in a locked-down <webview>; tests use a local mock page, and links
+    // that leave it are only recorded
+    const listen = new ListenOnline({
+      home: testing ? (process.env.RESONANCE_LISTEN_URL ?? null) : YTM_HOME,
+      allowed: () => settings.get().online.enabled && settings.get().online.listenOnline,
+      openExternal: (url) => (testing ? testHooks.external.push(url) : void shell.openExternal(url))
+    })
+    listen.init()
     desktop = new DesktopIntegration({
       getWindow: () => mainWindow,
       send: (cmd) => broadcast('player:command', cmd),
@@ -236,10 +248,10 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
-    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads }
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads, listen }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads, listen })
 
     let wasScanning = false
     scanner.on('progress', (p) => {
@@ -250,7 +262,8 @@ if (!app.requestSingleInstanceLock()) {
         features?.kick()
         // smart playlists and counts follow the library; new songs may fill placeholders
         playlists.invalidate()
-        announcePlaylists()
+        // songs new to a followed folder join its playlist (D201); either way the counts are announced
+        if (!playlists.syncFolders()) announcePlaylists()
         downloads.bindPending()
         void fillPlaceholders()
         // new albums may need a cover, new artists their Last.fm data
@@ -263,6 +276,8 @@ if (!app.requestSingleInstanceLock()) {
       broadcast('library:changed', d)
       // a downloaded song is in the library: its placeholder points at it now (D192)
       if (d.added.length || d.updated.length) downloads.bindPending()
+      // a song saved into a followed folder joins its playlist (D201); a scan does this once, at its end
+      if ((d.added.length || d.updated.length) && scanner && !scanner.getStatus().running) playlists.syncFolders()
     })
     settings.on('changed', (s) => {
       broadcast('settings:changed', s)
@@ -285,6 +300,7 @@ if (!app.requestSingleInstanceLock()) {
 
     mainWindow = createMainWindow()
     const win = mainWindow
+    listen.guardWindow(win.webContents)
     desktop.attach(win)
     mini.attach(win)
     // save the player state before the renderer goes away (close-to-tray hides instead and never gets here;

@@ -47,6 +47,12 @@ export class FolderService {
     return true
   }
 
+  /** Whether a folder is one of the music folders, or inside one: its songs are in the library. */
+  covers(rawPath: string): boolean {
+    const path = resolve(rawPath)
+    return this.enabled().some((f) => norm(f.path) === norm(path) || isInside(path, f.path))
+  }
+
   remove(id: number): void {
     const now = Date.now()
     this.db.transaction(() => {

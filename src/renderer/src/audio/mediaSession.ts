@@ -1,6 +1,7 @@
 import type { PlayerCommand, PlayerSnapshot } from '@shared/types'
 import { coverUrl } from '../lib/util'
 import { trackOf, usePlayer } from '../stores/player'
+import { listenTakesKey } from '../stores/listenOnline'
 import { engine } from './engine'
 
 /**
@@ -36,6 +37,7 @@ async function artworkFor(hash: string): Promise<string | null> {
 }
 
 export function runCommand(c: PlayerCommand): void {
+  if (listenTakesKey(c)) return
   const p = usePlayer.getState()
   switch (c.type) {
     case 'toggle':

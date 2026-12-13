@@ -32,8 +32,10 @@
   your own computer.
 - 🔎 **Finds anything**: instant, typo-tolerant search across songs, albums, artists, playlists and lyrics.
 - 🎤 **Synced lyrics**: from `.lrc` files, the songs' own tags or LRCLIB, following the song line by line.
-- 📋 **Playlists**: smart playlists, import from Spotify and other players, and free, legal downloads for
-  the songs you're missing.
+- 📋 **Playlists**: smart playlists, playlists that follow a folder, import from Spotify and other players,
+  and free, legal downloads for the songs you're missing.
+- 🌐 **Listen online**: search for any song or artist and play it from YouTube Music's own pages, in a panel
+  beside your library, free with its ads.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
 - 🔒 **Private**: everything stays on your computer; the online extras are optional.
 
@@ -143,6 +145,17 @@ Updating is the same as installing: run the newer installer over the old version
   by dragging a song onto a playlist in the sidebar; reorder by dragging. **Smart playlists** fill
   themselves from rules (genre, artist, year, plays, skips, BPM, date added, last played, liked…).
   Export any playlist as an `.m3u8` file other players open.
+- **Playlist from a folder**: **+** next to *Playlists* → **Playlist from a folder…**, or **Make a playlist**
+  on a folder in Library → Folders, makes a playlist of every song in that folder, in its order, named after
+  it. It follows the folder: songs saved there later join it by themselves (a song you remove from the
+  playlist stays out). A folder that isn't one of your music folders yet becomes one.
+- **Listen online**: the globe in the player bar (or *Listen online* in the sidebar) opens a panel with a
+  search box. Search for a song or an artist and you see just the music from **YouTube Music's own pages**
+  (artists with their photos, songs, albums), and it plays right there, free with its ads, as on its website.
+  Resonance downloads nothing from it. One player at a time: starting a song there pauses Resonance and the
+  other way round, and the media keys follow whichever you started last. The music goes on when you close
+  the panel. *Search online* on the Search page searches the same words there. Signing in to YouTube Music
+  isn't needed, and may not work inside the app (Google can refuse sign-in in embedded browsers).
 - **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,
   year, track or disc number, or right-click an album → **Edit album tags…** to change what all its songs
   share. Before anything is written, Resonance lists every file it will change and each change, old → new;
@@ -175,7 +188,7 @@ Updating is the same as installing: run the newer installer over the old version
   background (tempo, key, sound) so recommendations match how music feels; all of it runs on your computer.
 - **Optional online extras** (Settings → Online features): lyrics from LRCLIB, missing album covers from
   MusicBrainz and the Cover Art Archive, similar artists and tags from Last.fm with your own free API
-  key, which make recommendations better, and free downloads for missing playlist songs.
+  key, which make recommendations better, free downloads for missing playlist songs and Listen online.
   **Settings → Storage** shows what Resonance keeps on disk and clears the cache.
 
 ### Importing a playlist
@@ -199,7 +212,10 @@ never touches the network. When they are on, only what a lookup needs is sent:
 - album covers: the album's title and artist, to MusicBrainz, then the Cover Art Archive for the picture;
 - Last.fm (only if you enter an API key): artist names;
 - free downloads (only when you click *Find free downloads*): the artist and title of the playlist's missing
-  songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them.
+  songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them;
+- Listen online (only when you search or play there): YouTube sees what you search and play, as on its
+  website. Its cookies and cache are kept apart from the rest of the app; **Settings → YouTube Music data →
+  Clear** deletes them.
 
 If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
 apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified,

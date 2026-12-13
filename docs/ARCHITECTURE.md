@@ -165,6 +165,28 @@ Rules:
 5. The scanner reads the new file (`scanner.paths`). On its delta, or when the scan ends, the placeholder the
    file was picked for points at the new song (`fillPlaceholders`, by path), and the playlist plays it.
 
+**Listen online** (after 1.2.0, D196–D200: `main/listenOnline.ts`, `shared/listenOnline.ts`,
+`renderer/src/stores/listenOnline.ts`, `renderer/src/components/listen/`)
+1. The panel (`OnlinePanel`, right column `rightPanel: 'online'`) opens at its own search box. A search sets the
+   view's page to the service's search URL (`listenSearchUrl`), and the first one creates the view.
+2. The `<webview>` lives in `ListenOnlineHost`, outside the pages: it is positioned over the panel's lower part
+   while the panel is open and hidden (kept, still playing) when it closes.
+3. Main checks every webview before it attaches (no preload, sandbox, its own partition), keeps its pages to
+   the service (others go to the browser through `ListenOnline.toBrowser`, at most 3 in 10 s), cancels its
+   downloads and, while the feature is off, every request; on each page load of the service it inserts the
+   user style sheet that hides the service's top bar and side menu (D200).
+4. `media-started-playing` pauses Resonance's player and marks the view as the last player; Resonance's music
+   starting pauses the view. A media key (`player:command` with `key: true`) goes to the last player.
+
+**Playlist from a folder** (after 1.2.0, D201–D202)
+1. **+ → Playlist from a folder…** calls `playlists.fromFolder(null)`: main shows the folder dialog. **Library
+   → Folders → Make a playlist** sends the folder shown, which main accepts only inside a music folder.
+2. A folder outside the music folders is added as one (`FolderService.add`), scanned and watched.
+3. `PlaylistService.fromFolder` finds the folder's playlist (`folder_path`, any case) or makes one named after
+   the folder, then takes the folder's songs it hasn't taken yet (`playlist_folder_seen`), in path order.
+4. When a scan or a watcher batch ends (or a delta arrives outside a scan), `syncFolders` does the same for
+   every followed folder, and `playlists:changed` goes out if any song joined.
+
 ---
 
 ## 3. Database schema (SQLite, better-sqlite3)
@@ -283,7 +305,8 @@ CREATE TABLE playlists (
   rules_json TEXT,                                      -- smart playlists: {match:'all'|'any', rules:[...], limit, sort}
   custom_cover_hash TEXT,                               -- NULL → 2×2 collage of the first 4 covers
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-  source TEXT                                           -- migration 6: spotify|csv|m3u|text for imported lists
+  source TEXT,                                          -- migration 6: spotify|csv|m3u|text for imported lists
+  folder_path TEXT                                      -- migration 8 (D201): the folder the playlist follows
 );
 -- migration 6 (M7, D159): an entry remembers what the song was, so a song that isn't in the library
 -- (imported, or its file went away) keeps its place as a placeholder and fills in when a file matches
@@ -298,6 +321,13 @@ CREATE TABLE playlist_entries (
 CREATE INDEX playlist_entries_order ON playlist_entries(playlist_id, pos);
 CREATE INDEX playlist_entries_track ON playlist_entries(track_id);
 CREATE INDEX playlist_entries_missing ON playlist_entries(playlist_id) WHERE track_id IS NULL;
+-- migration 8 (D201): every song a folder's playlist has taken from the folder, so each joins once and one the
+-- user removes stays out
+CREATE TABLE playlist_folder_seen (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, track_id)
+) WITHOUT ROWID;
 -- same migration: tracks.isrc TEXT (read from tags) + index, for exact matches when the source has ISRCs
 
 -- ───────── Lyrics ─────────
@@ -474,6 +504,8 @@ interface ResonanceApi {
     addTracks(id: number, trackIds: number[]): Promise<AddResult>;   // at the end; songs already there are skipped
     removeEntries(id: number, entryIds: number[]): Promise<void>;
     moveEntries(id: number, entryIds: number[], beforeEntryId: number | null): Promise<void>;
+    fromFolder(folder: string | null): Promise<FolderPlaylistResult | null>;  // D201: a library folder, or null → dialog
+    unfollowFolder(id: number): Promise<void>;                       // stops following; the songs stay
     chooseCover(id: number): Promise<boolean> /* file dialog */;  clearCover(id: number): Promise<void>;
     exportM3u(id: number): Promise<M3uExportResult | null> /* save dialog, .m3u8 */;
     // playlist import (§5.8): reads song lists only, never audio
@@ -500,6 +532,11 @@ interface ResonanceApi {
     cancel(): Promise<void>;  status(): Promise<FreeDownloadsStatus>;  onStatus(cb: (s: FreeDownloadsStatus) => void): Unsubscribe;
     openPage(key: string, what: 'source' | 'license'): Promise<void>; // the source's page or the licence, in the browser
     chooseFolder(): Promise<string | null>;  resetFolder(): Promise<string>;  openFolder(): Promise<void>;  // folder set in main only
+  };
+  listen: {                                                        // Listen online, after 1.2.0 (D196–D200)
+    home(): Promise<string | null>;                                  // YouTube Music (a localhost mock in tests); null: off
+    openInBrowser(url: string): Promise<void>;                       // web pages only
+    clearData(): Promise<void>;                                      // its cookies, cache and storage
   };
   app: {
     version(): Promise<string>;  platform: string;
@@ -708,6 +745,10 @@ legal downloads from other sources are a separate feature (§5.12).
   counts are cached for 60 s; the editor shows a live count (`previewRules`).
 - **Export** (`toM3u`): `#EXTM3U` + `#EXTINF:<secs>,<artist> - <title>` + absolute path per song, CRLF,
   UTF-8; placeholders are counted, not written.
+- **From a folder** (D201): a manual playlist with `folder_path` set takes every song under that folder
+  (`substr(lower(path), …)` against the folder plus a separator, so "Road Trip Two" isn't inside "Road Trip"),
+  sorted with a numeric collator, and records each in `playlist_folder_seen`. `syncFolders` runs after scans
+  and watcher batches; `unfollowFolder` clears both.
 - Every change broadcasts `playlists:changed` with the summaries; the renderer store feeds the sidebar, the
   Library "Playlists" tab, search and the "Add to playlist" menus.
 
@@ -855,6 +896,12 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   downloads**; the dialog searches, lists what it found (licence, source, Live tag, size; other versions in a
   menu; a count of songs with nothing found), asks to confirm the list and the folder, then shows progress
   and what failed and why. A placeholder's menu has **Find a free download** above *Find in store*.
+- **Listen online** (after 1.2.0, D196–D200): the right column's fourth panel: Resonance's search box and
+  buttons over the service's pages, a start screen with the last searches, a "didn't load" state with *Try
+  again*; the globe in the player bar and the sidebar item open and close it.
+- **Playlist from a folder** (after 1.2.0, D201): *+ → Playlist from a folder…*, *Make a playlist* / *Open its
+  playlist* in Library → Folders, and on the playlist page "Follows the folder …" with *Show the folder* and
+  *Stop following the folder* in its menu.
 - **Edit tags** (after M7, D178): a two-step dialog. The form shows the file's own tags (an album edit
   shows the shared fields; "Several values" where the songs differ); the confirmation lists every file that
   will change with each change, old → new, and only its button writes.
@@ -902,12 +949,14 @@ resonance/
    │  ├─ ipc/contract.ts           # every channel, request and event type
    │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts  tags.ts (Edit tags: fields, limits, diffs)
    │  │  freeDownloads.ts (free downloads: types, limits, licences, safe file names)
+   │  │  listenOnline.ts (Listen online: its pages, search URLs, partition)
    │  ├─ core/  queue  shuffle  playClassifier  lrc  filenameParser  artists  normalize  fuzzy  palette  color
    │  │         spectrum  audioFeatures  audioDsp  audioFormats  listenClock  localTime  playlistMatch  importParsers
    │  │         recommender/ affinity  cooccurrence  similarity  kmeans  mixes  radio
    │  └─ i18n/  en.ts  index.ts
    ├─ main/
    │  ├─ index.ts (wiring)  windows.ts  desktop.ts (tray, thumbar, media keys)  miniPlayer.ts  protocol.ts  paths.ts
+   │  │  listenOnline.ts (the webview's guard and style sheet)
    │  ├─ db/  connection.ts  migrations.ts  libraryRepo.ts  searchIndex.ts
    │  ├─ ipc/  router.ts  schemas.ts (zod)
    │  ├─ scan/  scanner.ts  walk.ts  metadata.ts  covers.ts  writer.ts  messages.ts   (inside the scanner worker)
@@ -925,10 +974,10 @@ resonance/
          ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
          ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
          ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui  tagEditor
-         │           freeDownloads
+         │           freeDownloads  listenOnline
          ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
          ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
-         │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  common/
+         │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  listen/  common/
          └─ lib/  dynamicColor  format  shortcuts  theme  stats  genreColor  util
 tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 ```
@@ -973,6 +1022,9 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     down); `NetClient.download` (streaming, progress, limits, redirects, never overwriting, cancel, idle
     timeout, Retry-After); the service from search to filled placeholder with a hand-built MP3 (matching,
     keys only, verification, file names, disk space, cancel), all against in-process fakes.
+  - Listen online and folder playlists (D203): the page and link rules (`shared/listenOnline.test.ts`);
+    folder playlists in `main/services/playlists.test.ts` (order, one per folder, later songs once, removed
+    ones stay out, missing files, stop following, deleting).
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
@@ -1023,3 +1075,4 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | M7 ✓ | playlists + smart playlists + placeholders + M3U8 export (§5.9), **file-based playlist import** (Spotify data, CSV, M3U, text; song lists only, matched to local files; §5.8; account/API import postponed, D161), settings completed (playback, online, desktop, storage), EQ / crossfade / normalisation, mini player, MusicBrainz + Cover Art Archive covers and Last.fm similar artists (§5.10), storage and Clear cache (§5.11), README; NSIS packaging since 0.5.0 |
 | After M7 ✓ | **Edit tags** (stretch goal D50): tags worker with node-taglib-sharp, safe write with verification, two-step dialog with confirmation, forced rescan and playback reload (D175–D184) |
 | After 1.1.0 ✓ | **Free downloads** (1.2.0) for missing playlist songs: Internet Archive (Netlabels, Live Music Archive) and ccMixter clients, licence rules, streamed downloads with verification, confirmation dialog, download folder as a music folder (§5.12, D186–D195) |
+| After 1.2.0 ✓ | **Listen online** (1.3.0): YouTube Music's own pages in a locked-down panel with Resonance's search box, one player at a time, media keys, just the music (D196–D200); **playlists from folders** that follow them (§5.9, D201–D202) |

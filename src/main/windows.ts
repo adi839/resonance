@@ -73,7 +73,9 @@ export function createMainWindow(): BrowserWindow {
       // audio scheduling must keep running while hidden / minimised
       backgroundThrottling: false,
       autoplayPolicy: 'no-user-gesture-required',
-      spellcheck: false
+      spellcheck: false,
+      // Listen online (D196): one <webview>, checked and locked down by ListenOnline.guardWindow before it attaches
+      webviewTag: true
     }
   })
 

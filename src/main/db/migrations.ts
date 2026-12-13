@@ -263,5 +263,19 @@ CREATE TABLE online_lookups (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS albums_artist ON albums(album_artist_id);
 `
+  },
+  {
+    version: 8,
+    name: 'playlists that follow a folder',
+    // A playlist made from a folder (D201) remembers the folder, and every song it has taken from there: a
+    // song that turns up in the folder later joins it once; one the user removes from it stays out.
+    sql: `
+ALTER TABLE playlists ADD COLUMN folder_path TEXT;
+CREATE TABLE playlist_folder_seen (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, track_id)
+) WITHOUT ROWID;
+`
   }
 ]

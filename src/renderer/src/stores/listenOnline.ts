@@ -1,0 +1,207 @@
+import { create } from 'zustand'
+import { listenSearchUrl, searchWords } from '@shared/listenOnline'
+import type { PlayerCommand } from '@shared/types'
+import { useSettings } from './settings'
+
+/** The parts of Electron's <webview> element used here. */
+export interface WebviewElement extends HTMLElement {
+  /** setting it shows that page (its own value reloads) */
+  src: string
+  getURL(): string
+  canGoBack(): boolean
+  canGoForward(): boolean
+  goBack(): void
+  goForward(): void
+  reload(): void
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>
+}
+
+interface ListenState {
+  /** YouTube Music's address (a local mock in tests); null when listening online isn't available */
+  home: string | null
+  /** the view exists: opened once, then kept while the rest of the app is used, so the music goes on */
+  open: boolean
+  /** the panel's browser area while the panel is open; the view sits over it. null: the view is hidden */
+  anchor: HTMLElement | null
+  /** a page to show when the view is created (a search) */
+  pending: string | null
+  /** the words of the last search, for the panel's search box */
+  query: string
+  canGoBack: boolean
+  canGoForward: boolean
+  loading: boolean
+  /** the page didn't load (no connection) */
+  failed: boolean
+  /** something plays in the view */
+  playing: boolean
+  /** the view's music started after Resonance's: media keys go to the view (D198) */
+  active: boolean
+  /** the last searches, newest first (kept on this computer only) */
+  recent: string[]
+}
+
+const RECENT_KEY = 'resonance.listen.recent'
+const MAX_RECENT = 8
+
+function loadRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as unknown
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, MAX_RECENT) : []
+  } catch {
+    return []
+  }
+}
+
+export const useListen = create<ListenState>(() => ({
+  home: null,
+  open: false,
+  anchor: null,
+  pending: null,
+  query: '',
+  canGoBack: false,
+  canGoForward: false,
+  loading: false,
+  failed: false,
+  playing: false,
+  active: false,
+  recent: loadRecent()
+}))
+
+function saveRecent(recent: string[]): void {
+  useListen.setState({ recent })
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recent))
+  } catch {
+    // storage full or unavailable: the list just isn't kept
+  }
+}
+
+function remember(words: string): void {
+  const lower = words.toLowerCase()
+  saveRecent([words, ...useListen.getState().recent.filter((w) => w.toLowerCase() !== lower)].slice(0, MAX_RECENT))
+}
+
+export const clearRecentSearches = (): void => saveRecent([])
+
+let loaded = false
+/** Learn the home page once (main decides it: YouTube Music, or a test's mock). */
+export function loadListenHome(): void {
+  if (loaded) return
+  loaded = true
+  void window.resonance.listen.home().then((home) => useListen.setState({ home }))
+}
+
+/** Listening online is on: online services and its own switch (D196). */
+export function useListenAllowed(): boolean {
+  return useSettings((s) => !!s.settings && s.settings.online.enabled && s.settings.online.listenOnline)
+}
+
+/** Listening online is on and available (a home page is known). */
+export function useListenOn(): boolean {
+  const home = useListen((s) => s.home)
+  return useListenAllowed() && !!home
+}
+
+/** The Listen online panel is the right column. */
+export function useListenPanelOpen(): boolean {
+  return useSettings((s) => s.settings?.ui.rightPanel === 'online')
+}
+
+let view: WebviewElement | null = null
+
+export function setListenView(el: WebviewElement | null): void {
+  view = el
+}
+
+/** Show a page in the view: now if it exists, else as its first page. */
+export function showInListen(url: string): void {
+  if (view) {
+    useListen.setState({ failed: false })
+    view.src = url
+  } else {
+    useListen.setState({ pending: url, open: true })
+  }
+}
+
+function setPanel(on: boolean): void {
+  const s = useSettings.getState()
+  const current = s.settings?.ui.rightPanel ?? null
+  if (on && current !== 'online') void s.update({ ui: { rightPanel: 'online' } })
+  else if (!on && current === 'online') void s.update({ ui: { rightPanel: null } })
+}
+
+/** Open the Listen online panel, searching for these words if there are any. Without words and before
+ * any search it shows its search box only: YouTube Music loads when there is something to look for. */
+export function openListen(query?: string): void {
+  if (!useListen.getState().home) return
+  if (query != null && searchWords(query)) listenNav.search(query)
+  setPanel(true)
+}
+
+/** Close the panel; what plays in it goes on. */
+export const closeListenPanel = (): void => setPanel(false)
+
+export function toggleListenPanel(): void {
+  if (useSettings.getState().settings?.ui.rightPanel === 'online') closeListenPanel()
+  else openListen()
+}
+
+/** The pause button of whatever plays in the view (YouTube's own player follows its media element). */
+const PAUSE_MEDIA = "for (const m of document.querySelectorAll('video, audio')) m.pause()"
+
+export function pauseListen(): void {
+  void view?.executeJavaScript(PAUSE_MEDIA).catch(() => {})
+}
+
+/** YouTube Music's own buttons, so its player shows the change; a page without them: its media element. */
+const KEY_ACTIONS: Partial<Record<PlayerCommand['type'], string>> = {
+  toggle: `(() => {
+    const b = document.querySelector('ytmusic-player-bar #play-pause-button')
+    if (b) return b.click()
+    const m = document.querySelector('video, audio')
+    if (m) m.paused ? m.play().catch(() => {}) : m.pause()
+  })()`,
+  next: "document.querySelector('ytmusic-player-bar .next-button')?.click()",
+  prev: "document.querySelector('ytmusic-player-bar .previous-button')?.click()",
+  pause: PAUSE_MEDIA,
+  stop: PAUSE_MEDIA
+}
+
+/**
+ * A media key (play/pause, next, previous) while the view's music was the last to start goes to the view,
+ * not to Resonance's player (D198). Returns whether the view took it.
+ */
+export function listenTakesKey(c: PlayerCommand): boolean {
+  if (!c.key || !view || !useListen.getState().active) return false
+  const code = KEY_ACTIONS[c.type]
+  if (!code) return false
+  void view.executeJavaScript(code, true).catch(() => {})
+  return true
+}
+
+export const listenNav = {
+  back: (): void => view?.goBack(),
+  forward: (): void => view?.goForward(),
+  reload: (): void => {
+    useListen.setState({ failed: false })
+    view?.reload()
+  },
+  home: (): void => {
+    const home = useListen.getState().home
+    if (home) showInListen(home)
+  },
+  /** the service's own search page for these words */
+  search: (query: string): void => {
+    const home = useListen.getState().home
+    const words = searchWords(query)
+    if (!home || !words) return
+    useListen.setState({ query: words })
+    remember(words)
+    showInListen(listenSearchUrl(home, words))
+  },
+  openInBrowser: (): void => {
+    const url = view?.getURL()
+    if (url) void window.resonance.listen.openInBrowser(url)
+  },
+  url: (): string | null => view?.getURL() ?? null
+}

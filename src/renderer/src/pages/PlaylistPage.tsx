@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronRight, Clock3, Download, ListMusic, MoreHorizontal, Pencil, Play, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react'
+import { ChevronRight, Clock3, Download, FolderOpen, FolderSync, FolderX, Globe, ListMusic, MoreHorizontal, Pencil, Play, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react'
 import { ContextMenu, DropdownMenu } from 'radix-ui'
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
@@ -23,6 +23,7 @@ import {
   confirmDeletePlaylist,
   DRAG_ENTRIES,
   dragTrackIds,
+  folderName,
   hasDragTracks,
   openDetails,
   openSmartEditor,
@@ -34,6 +35,7 @@ import {
 import { toast } from '../stores/toast'
 import { openFreeDownloads } from '../stores/freeDownloads'
 import { useSettings } from '../stores/settings'
+import { openListen, useListenOn } from '../stores/listenOnline'
 import { FREE_MAX_SEARCH } from '@shared/freeDownloads'
 import { EmptyState, HeaderSkeleton, NotFound } from './common'
 
@@ -131,6 +133,15 @@ export function PlaylistPage() {
               <>
                 <Dot />
                 <span className="text-fg/60">{t('playlists.imported', { source: t(`playlists.sources.${detail.source}`) })}</span>
+              </>
+            )}
+            {detail.folder && (
+              <>
+                <Dot />
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-fg/60" title={t('playlists.followsFolderHint', { path: detail.folder })} data-testid="playlist-folder">
+                  <FolderSync className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span className="truncate">{t('playlists.followsFolder', { name: folderName(detail.folder) })}</span>
+                </span>
               </>
             )}
           </>
@@ -244,6 +255,23 @@ function PlaylistMoreMenu({ detail }: { detail: PlaylistDetail }) {
           <DropItem icon={<Download className="h-4 w-4" />} onSelect={() => void exportM3u()} testId="menu-export">
             {t('playlists.exportM3u')}
           </DropItem>
+          {detail.folder && (
+            <>
+              <DropdownMenu.Separator className="mx-2 my-1 h-px bg-line" />
+              <DropItem icon={<FolderOpen className="h-4 w-4" />} onSelect={() => navigate(`/library/folders?path=${encodeURIComponent(detail.folder!)}`)} testId="menu-show-folder">
+                {t('playlists.showFolder')}
+              </DropItem>
+              <DropItem
+                icon={<FolderX className="h-4 w-4" />}
+                onSelect={() =>
+                  void window.resonance.playlists.unfollowFolder(detail.id).then(() => toast(t('playlists.unfollowed', { name: detail.name })))
+                }
+                testId="menu-unfollow-folder"
+              >
+                {t('playlists.unfollowFolder')}
+              </DropItem>
+            </>
+          )}
           <DropdownMenu.Separator className="mx-2 my-1 h-px bg-line" />
           <DropItem icon={<Trash2 className="h-4 w-4" />} onSelect={() => confirmDeletePlaylist(detail.id, () => navigate('/library/playlists'))} testId="menu-delete">
             {t('playlists.delete')}
@@ -514,6 +542,7 @@ function EntryMenuArea({
 }) {
   const [target, setTarget] = useState<{ entry: PlaylistEntry; trackId: number | null; row: HTMLElement } | null>(null)
   const freeOn = useFreeDownloadsOn()
+  const listenOn = useListenOn()
   return (
     <ContextMenu.Root modal={false}>
       <ContextMenu.Trigger
@@ -547,6 +576,14 @@ function EntryMenuArea({
                 {freeOn && (
                   <MenuItem icon={<Download className="h-4 w-4" />} onSelect={() => openFreeDownloads([target.entry.id], target.entry.title)}>
                     {t('freeDownloads.findOne')}
+                  </MenuItem>
+                )}
+                {listenOn && (
+                  <MenuItem
+                    icon={<Globe className="h-4 w-4" />}
+                    onSelect={() => openListen([target.entry.artist, target.entry.title].filter(Boolean).join(' '))}
+                  >
+                    {t('listen.listenTo')}
                   </MenuItem>
                 )}
                 <StoreSub query={[target.entry.artist, target.entry.title].filter(Boolean).join(' ')} />

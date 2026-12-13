@@ -1,4 +1,4 @@
-import { ListMusic, Maximize2, Mic2, Pause, PictureInPicture2, Play, Repeat, Repeat1, SkipBack, SkipForward, Sparkles, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { Globe, ListMusic, Maximize2, Mic2, Pause, PictureInPicture2, Play, Repeat, Repeat1, SkipBack, SkipForward, Sparkles, Volume, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { ShuffleButton } from '../common/ShuffleButton'
 import { motion } from 'motion/react'
 import { useState } from 'react'
@@ -14,6 +14,8 @@ import { Cover } from '../Cover'
 import { LikeButton } from '../common/LikeButton'
 import { IconButton, keepFocus, Slider } from '../common/controls'
 import { toggleLyricsPanel, toggleQueuePanel } from './RightPanel'
+import { toggleListenPanel, useListen, useListenOn, useListenPanelOpen } from '../../stores/listenOnline'
+import { cn } from '../../lib/util'
 
 function NowPlaying() {
   const currentId = usePlayer((s) => s.currentId)
@@ -152,6 +154,28 @@ function VolumeControl() {
   )
 }
 
+/** Listen online (D196): opens the panel; tinted while its music plays with the panel closed. */
+function ListenToggle() {
+  const on = useListenOn()
+  const open = useListenPanelOpen()
+  const playing = useListen((s) => s.playing)
+  if (!on) return null
+  return (
+    <IconButton
+      label={open ? t('listen.hidePanel') : t('listen.showPanel')}
+      size="sm"
+      active={open}
+      aria-pressed={open}
+      onClick={toggleListenPanel}
+      className={cn('relative', playing && !open && 'text-accent')}
+      data-testid="listen-toggle"
+    >
+      <Globe className="h-[18px] w-[18px]" />
+      {open && <ActiveDot />}
+    </IconButton>
+  )
+}
+
 export function PlayerBar() {
   const queueOpen = useSettings((s) => s.settings?.ui.rightPanel === 'queue')
   const lyricsOpen = useSettings((s) => s.settings?.ui.rightPanel === 'lyrics')
@@ -162,6 +186,7 @@ export function PlayerBar() {
         <Transport />
       </div>
       <div className="flex items-center justify-end gap-1">
+        <ListenToggle />
         <IconButton label={lyricsOpen ? t('player.hideLyrics') : t('player.showLyrics')} size="sm" active={lyricsOpen} aria-pressed={lyricsOpen} onClick={toggleLyricsPanel} className="relative" data-testid="lyrics-toggle">
           <Mic2 className="h-[18px] w-[18px]" />
           {lyricsOpen && <ActiveDot />}

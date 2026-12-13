@@ -1,4 +1,4 @@
-import { BarChart3, Disc3, FileUp, Folder, Home, Library, ListMusic, Mic2, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, Search, Settings, Sparkles, Tags, Trash2, Wand2 } from 'lucide-react'
+import { BarChart3, Disc3, FileUp, Folder, FolderPlus, Globe, Home, Library, ListMusic, Mic2, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, Search, Settings, Sparkles, Tags, Trash2, Wand2 } from 'lucide-react'
 import { ContextMenu, DropdownMenu } from 'radix-ui'
 import { memo, useMemo, useState, type ComponentType } from 'react'
 import { NavLink, useLocation, useMatch, useNavigate } from 'react-router'
@@ -10,6 +10,7 @@ import { useLibrary } from '../../stores/library'
 import { usePlayer } from '../../stores/player'
 import { useFeedback } from '../../stores/feedback'
 import { useSettings } from '../../stores/settings'
+import { toggleListenPanel, useListen, useListenOn, useListenPanelOpen } from '../../stores/listenOnline'
 import { LikedArt } from '../../pages/LikedPage'
 import {
   addToPlaylist,
@@ -20,6 +21,7 @@ import {
   openDetails,
   openImport,
   openSmartEditor,
+  playlistFromFolder,
   playPlaylist,
   usePlaylists
 } from '../../stores/playlists'
@@ -60,6 +62,34 @@ function NavItem({ to, icon: I, label, collapsed, end }: { to: string; icon: Ico
   return collapsed ? <Tooltip label={label} side="right">{link}</Tooltip> : link
 }
 
+/** Listen online (D196), while online services and its switch are on: opens or closes its panel. */
+function ListenNavItem({ collapsed }: { collapsed: boolean }) {
+  const on = useListenOn()
+  const open = useListenPanelOpen()
+  const playing = useListen((s) => s.playing)
+  if (!on) return null
+  const label = t('nav.listen')
+  const item = (
+    <button
+      type="button"
+      onClick={toggleListenPanel}
+      aria-pressed={open}
+      aria-label={collapsed ? label : undefined}
+      data-testid="sidebar-listen"
+      className={cn(
+        'flex h-10 w-full items-center gap-4 rounded-lg px-3 text-left text-[15px] font-semibold transition-colors',
+        open ? 'text-fg' : 'text-muted hover:text-fg',
+        collapsed && 'justify-center px-0'
+      )}
+    >
+      <Globe className="h-[22px] w-[22px] shrink-0" strokeWidth={2} />
+      {!collapsed && <span className="min-w-0 flex-1 truncate">{label}</span>}
+      {!collapsed && playing && <EqBars playing />}
+    </button>
+  )
+  return collapsed ? <Tooltip label={label} side="right">{item}</Tooltip> : item
+}
+
 const SECTIONS: { tab: string; icon: Icon; key: MessageKey }[] = [
   { tab: 'songs', icon: ListMusic, key: 'library.songs' },
   { tab: 'albums', icon: Disc3, key: 'library.albums' },
@@ -93,7 +123,7 @@ function LikedEntry({ collapsed, count, active, playing }: { collapsed: boolean;
 
 const dropItemClass = 'flex cursor-default select-none items-center gap-2.5 rounded-md px-2.5 py-2 outline-none data-[highlighted]:bg-fg/10'
 
-/** "+": new playlist, new smart playlist, import (brief §G). */
+/** "+": new playlist, new smart playlist, a playlist from a folder (D201), import (brief §G). */
 function CreateMenu() {
   const navigate = useNavigate()
   const items: { icon: Icon; label: string; testId: string; run: () => void }[] = [
@@ -104,6 +134,12 @@ function CreateMenu() {
       run: () => void createPlaylist({}).then((p) => navigate(`/playlist/${p.id}`))
     },
     { icon: Sparkles, label: t('playlists.newSmart'), testId: 'create-smart', run: () => openSmartEditor() },
+    {
+      icon: FolderPlus,
+      label: t('playlists.fromFolder'),
+      testId: 'create-from-folder',
+      run: () => void playlistFromFolder(null).then((p) => p && navigate(`/playlist/${p.id}`))
+    },
     { icon: FileUp, label: t('playlists.importFiles'), testId: 'create-import', run: openImport }
   ]
   return (
@@ -260,6 +296,7 @@ export function Sidebar() {
       <nav aria-label="Main" className="rounded-xl bg-elevated px-3 py-2">
         <NavItem to="/" end icon={Home} label={t('nav.home')} collapsed={collapsed} />
         <NavItem to="/search" icon={Search} label={t('nav.search')} collapsed={collapsed} />
+        <ListenNavItem collapsed={collapsed} />
         <NavItem to="/stats" icon={BarChart3} label={t('nav.stats')} collapsed={collapsed} />
       </nav>
 

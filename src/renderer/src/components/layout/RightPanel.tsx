@@ -10,28 +10,36 @@ import { useUi } from '../../stores/ui'
 import { IconButton } from '../common/controls'
 import { LyricsView } from '../lyrics/LyricsView'
 import { closeRightPanel, QueuePanel } from '../queue/QueuePanel'
+import { OnlinePanel } from '../listen/OnlinePanel'
+import { useListenOn } from '../../stores/listenOnline'
+import { cn } from '../../lib/util'
 
-/** Toggleable right column: the queue or the lyrics of what is playing (Now Playing info: later). */
+/** Toggleable right column: the queue, the lyrics of what is playing, or Listen online (D196). */
 export function RightPanel() {
   const panel = useSettings((s) => s.settings?.ui.rightPanel ?? null)
-  const shown = panel === 'queue' || panel === 'lyrics' ? panel : null
+  const listenOn = useListenOn()
+  const shown = panel === 'queue' || panel === 'lyrics' || (panel === 'online' && listenOn) ? panel : null
   return (
     <AnimatePresence initial={false}>
       {shown && (
         <motion.aside
           key="right-panel"
-          aria-label={shown === 'queue' ? t('player.queue') : t('lyrics.title')}
+          aria-label={shown === 'queue' ? t('player.queue') : shown === 'online' ? t('listen.title') : t('lyrics.title')}
           data-panel={shown}
           // width snaps (no per-frame relayout of the main lists); the panel itself slides and fades
           initial={{ opacity: 0, x: 24 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: 24 }}
           transition={{ type: 'spring', stiffness: 420, damping: 40 }}
-          className="w-[340px] shrink-0 overflow-hidden rounded-xl bg-elevated max-[1100px]:w-[300px]"
+          // Listen online is wider: YouTube Music's pages need the room
+          className={cn(
+            'shrink-0 overflow-hidden rounded-xl bg-elevated',
+            shown === 'online' ? 'w-[440px] max-[1100px]:w-[380px]' : 'w-[340px] max-[1100px]:w-[300px]'
+          )}
         >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div key={shown} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }} className="h-full">
-              {shown === 'queue' ? <QueuePanel /> : <LyricsPanel />}
+              {shown === 'queue' ? <QueuePanel /> : shown === 'online' ? <OnlinePanel /> : <LyricsPanel />}
             </motion.div>
           </AnimatePresence>
         </motion.aside>

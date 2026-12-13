@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react'
+import { Globe, Search, X } from 'lucide-react'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { t } from '@shared/i18n'
@@ -6,13 +6,14 @@ import { normalize } from '@shared/core/normalize'
 import type { AlbumRow, ArtistRow, GenreRow, SearchResults, TrackRow } from '@shared/types'
 import { AlbumCard, albumContext, ArtistCard, artistContext, PlaylistCard, Shelf } from '../components/cards/Cards'
 import { usePlaylists } from '../stores/playlists'
-import { keepFocus, PlayButton } from '../components/common/controls'
+import { Button, keepFocus, PlayButton } from '../components/common/controls'
 import { Cover } from '../components/Cover'
 import { TrackList } from '../components/tracks/TrackList'
 import { genreColor } from '../lib/genreColor'
 import { cn } from '../lib/util'
 import { useLibrary } from '../stores/library'
 import { usePlayer } from '../stores/player'
+import { openListen, useListenOn } from '../stores/listenOnline'
 import { EmptyState, SearchSkeleton } from './common'
 
 /**
@@ -111,6 +112,7 @@ export function SearchPage() {
             </button>
           )}
         </label>
+        <SearchOnline query={q} />
       </div>
 
       {!deferred.trim() ? (
@@ -127,6 +129,7 @@ export function SearchPage() {
       ) : !results.top && results.lyrics.length === 0 && playlistHits.length === 0 ? (
         <EmptyState icon={<Search className="h-9 w-9" />} title={t('search.noMatches', { q: results.query })}>
           <p className="text-sm text-muted">{t('search.noMatchesHint')}</p>
+          <SearchOnlineButton query={results.query} />
         </EmptyState>
       ) : (
         <div className={`flex flex-col gap-8 transition-opacity duration-150 ${pending ? 'opacity-70 delay-150' : 'delay-0'}`} data-testid="search-results">
@@ -173,6 +176,36 @@ export function SearchPage() {
         </div>
       )}
     </div>
+  )
+}
+
+/** Listen online (D196): the same words on YouTube Music, in its panel, for songs that aren't in the library. */
+function SearchOnline({ query }: { query: string }) {
+  const on = useListenOn()
+  const words = query.trim()
+  if (!on || !words) return null
+  return (
+    <button
+      type="button"
+      onClick={() => openListen(words)}
+      className="mt-3 inline-flex max-w-[560px] items-center gap-2 rounded-full px-1 text-sm font-medium text-muted transition-colors hover:text-fg"
+      data-testid="search-online"
+    >
+      <Globe className="h-4 w-4 shrink-0" aria-hidden />
+      <span className="truncate">{t('listen.searchFor', { q: words })}</span>
+    </button>
+  )
+}
+
+/** Nothing in the library: a plain button to look online instead. */
+function SearchOnlineButton({ query }: { query: string }) {
+  const on = useListenOn()
+  if (!on || !query.trim()) return null
+  return (
+    <Button onClick={() => openListen(query)} data-testid="search-online-empty">
+      <Globe className="h-4 w-4" aria-hidden />
+      {t('listen.searchOnline')}
+    </Button>
   )
 }
 

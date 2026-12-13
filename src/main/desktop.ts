@@ -107,10 +107,10 @@ export class DesktopIntegration {
     if (on === this.mediaKeys) return
     this.mediaKeys = on
     const keys: [string, PlayerCommand][] = [
-      ['MediaPlayPause', { type: 'toggle' }],
-      ['MediaNextTrack', { type: 'next' }],
-      ['MediaPreviousTrack', { type: 'prev' }],
-      ['MediaStop', { type: 'stop' }]
+      ['MediaPlayPause', { type: 'toggle', key: true }],
+      ['MediaNextTrack', { type: 'next', key: true }],
+      ['MediaPreviousTrack', { type: 'prev', key: true }],
+      ['MediaStop', { type: 'stop', key: true }]
     ]
     for (const [accel, cmd] of keys) {
       if (on) {
