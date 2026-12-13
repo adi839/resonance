@@ -156,11 +156,14 @@ const freeMock = createServer((req, res) => {
 await new Promise((r) => freeMock.listen(0, '127.0.0.1', r))
 const freeUrl = `http://127.0.0.1:${freeMock.address().port}`
 /* Mock music service for Listen online (D196): a home page and a search page, each with a song to play and
-   a stand-in for YouTube Music's top bar (the panel hides it, D200). Tests never reach the real one. */
+   a stand-in for YouTube Music's top bar (the panel hides it, D200); the search page's filters show a moment
+   later, as YouTube Music's do (the view presses Songs, D210), beside a result that doesn't play; home has a
+   shelf of cards and one of song rows. Tests never reach the real one. */
 const ytmPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
 <body style="background:#111;color:#eee;font:16px sans-serif;margin:0"><ytmusic-nav-bar style="display:flex;height:64px">Top bar</ytmusic-nav-bar>
 <div style="padding:24px">${body}</div></body></html>`
-/* …and a stand-in for Spotify's narrow layout (D204): its top bar, bottom tabs and search box, and a play button */
+/* …and a stand-in for Spotify's narrow layout (D204): its top bar, bottom tabs, search box and filters, a play
+   button, and home's banner, shelves (songs, artists) and footer (D211) */
 const spotifyPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
 <body style="background:#121212;color:#eee;font:16px sans-serif;margin:0"><div data-testid="entity-view-top-bar" style="height:56px">Spotify top bar</div>
 <div style="padding:24px">${body}</div>
@@ -173,21 +176,46 @@ const ytmMock = createServer((req, res) => {
     return res.end(data)
   }
   res.writeHead(u.pathname.startsWith('/ytm') || u.pathname.startsWith('/spotify') ? 200 : 404, { 'content-type': 'text/html' })
-  const spotifySearch = /^\/spotify\/search\/results\/([^/]+)$/.exec(u.pathname)
+  const spotifySearch = /^\/spotify\/search\/song\/([^/]+)$/.exec(u.pathname)
   if (spotifySearch) {
     const q = decodeURIComponent(spotifySearch[1]).replace(/[<>&"]/g, '')
-    return res.end(spotifyPage('Search', `<div data-testid="search-page"><div><div><input data-testid="search-input" value="${q}"></div></div><h1 id="q">Results for ${q}</h1></div>`))
+    return res.end(spotifyPage('Search', `<div data-testid="search-page"><div id="sticky"><div><div><input data-testid="search-input" value="${q}"></div></div>
+      <div data-testid="filter-chips-container"><button>Songs</button><button>Albums</button></div></div><div><h1 id="q">Results for ${q}</h1></div></div>`))
   }
   if (u.pathname === '/spotify/') {
     return res.end(spotifyPage('Mock Spotify', `<h1>Mock Spotify home</h1><audio id="a" src="/ytm/song.mp3"></audio>
-      <button data-testid="control-button-playpause" onclick="window.clicks = (window.clicks || 0) + 1; const a = document.getElementById('a'); a.paused ? a.play() : a.pause()">Play</button>`))
+      <button data-testid="control-button-playpause" onclick="window.clicks = (window.clicks || 0) + 1; const a = document.getElementById('a'); a.paused ? a.play() : a.pause()">Play</button>
+      <div data-testid="home-banner">Premium, for less</div>
+      <div><div id="songs"><h2>Trending songs</h2><div data-testid="carousel-mwp"><div data-testid="home-card"><a href="/track/abc">A song</a></div></div></div>
+      <div id="artists"><h2>Popular artists</h2><div data-testid="carousel-mwp"><div data-testid="home-card"><a href="/artist/abc">An artist</a></div></div></div></div>
+      <div data-testid="masthead-footer">Company, Communities, Useful links</div>`))
   }
   if (u.pathname === '/ytm/search') {
-    return res.end(ytmPage('Search', `<h1 id="q">Results for ${(u.searchParams.get('q') ?? '').replace(/[<>&]/g, '')}</h1><audio id="a" src="/ytm/song.mp3" controls></audio>`))
+    return res.end(ytmPage('Search', `<h1 id="q">Results for ${(u.searchParams.get('q') ?? '').replace(/[<>&]/g, '')}</h1><audio id="a" src="/ytm/song.mp3" controls></audio>
+      <ytmusic-tabbed-search-results-renderer><div id="filters"></div>
+        <ytmusic-item-section-renderer id="artist"><a href="channel/x">An artist</a></ytmusic-item-section-renderer>
+        <ytmusic-item-section-renderer id="song"><a href="watch?v=x">A song</a></ytmusic-item-section-renderer>
+      </ytmusic-tabbed-search-results-renderer>
+      <ytmusic-player-page><div id="side-panel">Up next, Lyrics, Related</div></ytmusic-player-page>
+      <script>
+        setTimeout(() => {
+          const cloud = document.createElement('ytmusic-chip-cloud-renderer')
+          for (const [name, params] of [['Artists', 'EgWKAQIgAWoQ'], ['Songs', 'EgWKAQIIAWoQ']]) {
+            const chip = document.createElement('ytmusic-chip-cloud-chip-renderer')
+            chip.textContent = name
+            chip.data = { navigationEndpoint: { searchEndpoint: { params } } }
+            chip.addEventListener('click', () => { window.pressed = (window.pressed || []).concat(name); chip.toggleAttribute('is-selected') })
+            cloud.append(chip)
+          }
+          document.getElementById('filters').append(cloud)
+        }, 600)
+      </script>`))
   }
   if (u.pathname === '/ytm/' || u.pathname === '/ytm') {
     return res.end(ytmPage('Mock music', `<h1>Mock music home</h1><audio id="a" src="/ytm/song.mp3" controls></audio>
-      <p><a id="out" href="https://example.org/elsewhere">elsewhere</a> <a id="tab" href="https://example.org/tab" target="_blank">tab</a></p>`))
+      <p><a id="out" href="https://example.org/elsewhere">elsewhere</a> <a id="tab" href="https://example.org/tab" target="_blank">tab</a></p>
+      <ytmusic-browse-response><ytmusic-carousel-shelf-renderer id="cards"><ytmusic-two-row-item-renderer>A playlist</ytmusic-two-row-item-renderer></ytmusic-carousel-shelf-renderer>
+        <ytmusic-carousel-shelf-renderer id="rows"><ytmusic-responsive-list-item-renderer><a href="watch?v=y">A song</a></ytmusic-responsive-list-item-renderer></ytmusic-carousel-shelf-renderer></ytmusic-browse-response>`))
   }
   res.end()
 })
@@ -1690,6 +1718,12 @@ if (tagRow) {
   check('the view sits over the panel, beside the page', JSON.stringify(box.h) === JSON.stringify(box.a) && box.h[0] >= box.mainRight && box.h[2] >= 370, box)
   const inside = await guest('JSON.stringify({ node: typeof require + typeof process, api: typeof window.resonance, bar: getComputedStyle(document.querySelector("ytmusic-nav-bar")).display })')
   check('the page runs without Node or the app’s API, and the service’s own top bar is hidden (just the music)', inside === JSON.stringify({ node: 'undefinedundefined', api: 'undefined', bar: 'none' }), inside)
+  const songsPressed = await until(async () => (await guest('JSON.stringify(window.pressed || [])')) === '["Songs"]', 5000)
+  await sleep(600)
+  const ytParts = await guest(`JSON.stringify({ pressed: window.pressed || [], selected: document.querySelector('ytmusic-chip-cloud-chip-renderer[is-selected]')?.textContent ?? null,
+    filters: getComputedStyle(document.querySelector('ytmusic-chip-cloud-renderer')).display, artist: getComputedStyle(document.getElementById('artist')).display,
+    song: getComputedStyle(document.getElementById('song')).display !== 'none', tabs: getComputedStyle(document.getElementById('side-panel')).display })`)
+  check('only the songs (D210): the view presses YouTube Music’s own Songs filter once, by its code; the filters, results that don’t play and the player’s tabs are hidden', !!songsPressed && ytParts === JSON.stringify({ pressed: ['Songs'], selected: 'Songs', filters: 'none', artist: 'none', song: true, tabs: 'none' }), ytParts)
   await shot(win, '58-listen-online')
 
   // one player at a time (D198)
@@ -1712,10 +1746,22 @@ if (tagRow) {
   await sleep(600)
   check('Resonance playing pauses the view, and takes the media keys back', !!viewPaused && !(await P()).isPlaying)
 
-  // pages elsewhere go to the browser (recorded in tests), never into the view; files go nowhere
+  // a page that asks to stay, as YouTube Music does while a song plays, can't stop the panel's buttons (D208)
+  await app.evaluate(({ webContents }) => {
+    globalThis.__unloadAsked = 0
+    for (const w of webContents.getAllWebContents()) if (w.getType() === 'webview') w.on('will-prevent-unload', () => { globalThis.__unloadAsked++ })
+  })
+  await guest('addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = "" }); true')
   await win.getByTestId('listen-home').click()
-  await urlHas('/ytm/', 5000)
+  const leftAnyway = await until(async () => (await viewUrl()) === ytmHome, 5000)
+  const asked = await app.evaluate(() => globalThis.__unloadAsked)
+  check('a page that asks to stay (YouTube Music while a song plays) still lets the panel’s Home go (D208)', !!leftAnyway && asked >= 1, { url: await viewUrl(), asked })
   await sleep(500)
+  const homeParts = await guest(`JSON.stringify({ cards: getComputedStyle(document.getElementById('cards')).display, rows: getComputedStyle(document.getElementById('rows')).display !== 'none',
+    html: getComputedStyle(document.documentElement).overflowX, body: getComputedStyle(document.body).overflowX })`)
+  check('home keeps only its rows of songs (D210), and only html stops sideways scrolling, so the page still scrolls (D209)', homeParts === JSON.stringify({ cards: 'none', rows: true, html: 'hidden', body: 'visible' }), homeParts)
+
+  // pages elsewhere go to the browser (recorded in tests), never into the view; files go nowhere
   await guest('document.getElementById("out").click()')
   await sleep(700)
   await guest('document.getElementById("tab").click()')
@@ -1750,19 +1796,19 @@ if (tagRow) {
   const pressed = () => win.evaluate(() => ['youtube', 'spotify'].map((s) => document.querySelector(`[data-testid="listen-service-${s}"]`)?.getAttribute('aria-pressed')))
   const firstPressed = await pressed()
   await win.getByTestId('listen-service-spotify').click()
-  const onSpotify = await urlHas('/spotify/search/results/aurelia', 6000)
+  const onSpotify = await urlHas('/spotify/search/song/aurelia', 6000)
   await sleep(600)
   const chosen = await win.evaluate(async () => (await window.resonance.settings.get()).online.listenService)
   const nowPressed = await pressed()
   check('the switch: YouTube Music first; Spotify searches the same words on Spotify, in the same panel, and is remembered', firstPressed.join() === 'true,false' && onSpotify && chosen === 'spotify' && nowPressed.join() === 'false,true', { firstPressed, nowPressed, url: await viewUrl(), chosen })
-  const spInside = await guest("JSON.stringify({ tabs: getComputedStyle(document.querySelector('[data-testid=bottom-tab-navigation]')).display, box: document.querySelector('[data-testid=search-input]').offsetParent === null, top: getComputedStyle(document.querySelector('[data-testid=entity-view-top-bar]')).display })")
-  check('on Spotify’s pages its own tabs and search box are hidden (the panel’s stand in); its top bar stays', spInside === JSON.stringify({ tabs: 'none', box: true, top: 'block' }), spInside)
+  const spInside = await guest("JSON.stringify({ tabs: getComputedStyle(document.querySelector('[data-testid=bottom-tab-navigation]')).display, box: document.querySelector('[data-testid=search-input]').offsetParent === null, filters: getComputedStyle(document.getElementById('sticky')).display, top: getComputedStyle(document.querySelector('[data-testid=entity-view-top-bar]')).display, songs: document.getElementById('q').offsetParent !== null })")
+  check('Spotify’s own Songs page, just the songs (D211): its tabs, search box, filters and top bar are hidden', spInside === JSON.stringify({ tabs: 'none', box: true, filters: 'none', top: 'none', songs: true }), spInside)
   const spNote = await win.getByTestId('listen-note').textContent()
   const sentBefore = (await external()).length
   await win.getByTestId('listen-play-browser').click()
   await sleep(500)
   const spSent = (await external()).slice(sentBefore)
-  check('Spotify’s note says its songs play in the browser, and its link opens the same search there', /browser/.test(spNote) && spSent.length === 1 && spSent[0] === `${spotifyHome}search/results/aurelia`, { spNote, spSent })
+  check('Spotify’s note says its songs play in the browser, and its link opens the same search there', /browser/.test(spNote) && spSent.length === 1 && spSent[0] === `${spotifyHome}search/song/aurelia`, { spNote, spSent })
   await win.getByTestId('listen-home').click()
   const spHome = await until(async () => (await viewUrl()) === spotifyHome, 5000)
   await sleep(500)
@@ -1773,6 +1819,8 @@ if (tagRow) {
   await sleep(700)
   const spKey = await guest('JSON.stringify({ clicks: window.clicks || 0, paused: document.getElementById("a").paused })')
   check('Home shows Spotify’s home page; a media key presses Spotify’s own play button', !!spHome && spKey === JSON.stringify({ clicks: 1, paused: true }), { url: await viewUrl(), spKey })
+  const spHomeParts = await guest("JSON.stringify(['[data-testid=home-banner]', '#songs', '#artists', '[data-testid=masthead-footer]', '[data-testid=entity-view-top-bar]'].map((s) => getComputedStyle(document.querySelector(s)).display))")
+  check('Spotify’s home keeps its shelves of songs and its banner (an ad); other shelves, the footer and the top bar are hidden (D211)', spHomeParts === JSON.stringify(['block', 'block', 'none', 'none', 'none']), spHomeParts)
   await win.getByTestId('listen-service-youtube').click()
   check('back to YouTube Music: the same search there', await urlHas('/ytm/search?q=aurelia', 6000), await viewUrl())
 

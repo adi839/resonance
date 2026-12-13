@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isListenPage, isWebUrl, LISTEN_HOMES, listenSearchUrl, searchWords, serviceOfPage, SPOTIFY_HOME, YTM_HOME } from './listenOnline'
+import { isListenPage, isWebUrl, isYouTubeSearch, LISTEN_HOMES, listenSearchUrl, searchWords, serviceOfPage, SPOTIFY_HOME, YTM_HOME } from './listenOnline'
 
 describe('listen online: which pages the view shows itself (D197, D204)', () => {
   it('YouTube Music, YouTube and the Google sign-in and consent pages stay in the view', () => {
@@ -84,9 +84,24 @@ describe('listen online: searches', () => {
     expect(listenSearchUrl('youtube', YTM_HOME, 'AC/DC & Friends #1')).toBe('https://music.youtube.com/search?q=AC%2FDC+%26+Friends+%231')
   })
 
-  it('opens Spotify’s own search results for the words', () => {
-    expect(listenSearchUrl('spotify', SPOTIFY_HOME, 'Ian  Amuly')).toBe('https://open.spotify.com/search/results/Ian%20Amuly')
-    expect(listenSearchUrl('spotify', SPOTIFY_HOME, 'AC/DC & Friends #1?')).toBe('https://open.spotify.com/search/results/AC%2FDC%20%26%20Friends%20%231%3F')
+  it('opens Spotify’s own Songs page for the words: just the songs (D211)', () => {
+    expect(listenSearchUrl('spotify', SPOTIFY_HOME, 'Ian  Amuly')).toBe('https://open.spotify.com/search/song/Ian%20Amuly')
+    expect(listenSearchUrl('spotify', SPOTIFY_HOME, 'AC/DC & Friends #1?')).toBe('https://open.spotify.com/search/song/AC%2FDC%20%26%20Friends%20%231%3F')
+  })
+
+  it('knows YouTube Music’s search page, where the view presses its Songs filter (D210)', () => {
+    expect(isYouTubeSearch('https://music.youtube.com/search?q=x', LISTEN_HOMES)).toBe(true)
+    expect(isYouTubeSearch('https://music.youtube.com/search', LISTEN_HOMES)).toBe(true)
+    expect(isYouTubeSearch('https://music.youtube.com/', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('https://music.youtube.com/watch?v=x', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('https://music.youtube.com/searchx?q=x', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('https://open.spotify.com/search/song/x', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('https://music.youtube.com.evil.example/search?q=x', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('http://music.youtube.com/search?q=x', LISTEN_HOMES)).toBe(false)
+    expect(isYouTubeSearch('not a url', LISTEN_HOMES)).toBe(false)
+    const homes = { youtube: 'http://127.0.0.1:5123/ytm/', spotify: 'http://127.0.0.1:5123/spotify/' }
+    expect(isYouTubeSearch('http://127.0.0.1:5123/ytm/search?q=moss', homes)).toBe(true)
+    expect(isYouTubeSearch('http://127.0.0.1:5123/search?q=moss', homes)).toBe(false)
   })
 
   it('no words: the home page', () => {
@@ -101,6 +116,6 @@ describe('listen online: searches', () => {
 
   it('follows a test home’s path', () => {
     expect(listenSearchUrl('youtube', 'http://127.0.0.1:5123/ytm/', 'moss')).toBe('http://127.0.0.1:5123/ytm/search?q=moss')
-    expect(listenSearchUrl('spotify', 'http://127.0.0.1:5123/spotify/', 'moss')).toBe('http://127.0.0.1:5123/spotify/search/results/moss')
+    expect(listenSearchUrl('spotify', 'http://127.0.0.1:5123/spotify/', 'moss')).toBe('http://127.0.0.1:5123/spotify/search/song/moss')
   })
 })

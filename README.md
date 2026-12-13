@@ -35,7 +35,7 @@
 - 📋 **Playlists**: smart playlists, playlists that follow a folder, import from Spotify and other players,
   and free, legal downloads for the songs you're missing.
 - 🌐 **Listen online**: search for any song or artist on YouTube Music or Spotify, in a panel beside your
-  library; YouTube Music plays it right there, free with its ads.
+  library that shows just the songs; YouTube Music plays them right there, free with its ads.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
 - 🔒 **Private**: everything stays on your computer; the online extras are optional.
 
@@ -150,14 +150,14 @@ Updating is the same as installing: run the newer installer over the old version
   it. It follows the folder: songs saved there later join it by themselves (a song you remove from the
   playlist stays out). A folder that isn't one of your music folders yet becomes one.
 - **Listen online**: the globe in the player bar (or *Listen online* in the sidebar) opens a panel with a
-  search box. Search for a song or an artist and you see just the music from **YouTube Music's own pages**
-  (artists with their photos, songs, albums), and it plays right there, free with its ads, as on its website.
+  search box. Search for a song or an artist and you see just the songs from **YouTube Music's own pages**
+  (its own Songs filter, with their covers), and they play right there, free with its ads, as on its website.
   Resonance downloads nothing from it. One player at a time: starting a song there pauses Resonance and the
   other way round, and the media keys follow whichever you started last. The music goes on when you close
   the panel. *Search online* on the Search page searches the same words there. Signing in to YouTube Music
   isn't needed, and may not work inside the app (Google can refuse sign-in in embedded browsers).
   The **YouTube Music / Spotify** switch above the search box searches Spotify instead (the same words, and
-  it remembers your choice): you see Spotify's own results, artists, albums and playlists. Spotify's songs
+  it remembers your choice): you see Spotify's own Songs page, just the songs. Spotify's songs
   don't play inside the app, because Spotify locks them with DRM that Resonance's browser doesn't have:
   *open this page there* (or ↗) opens the page in your browser, where they play.
 - **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,

@@ -61,6 +61,16 @@ export function serviceOfPage(url: string, homes: ListenHomes): ListenService | 
   return null
 }
 
+/**
+ * Whether this is YouTube Music's own search page. Its Songs filter has no address of its own, so the view
+ * presses it there (D210); Spotify's songs have an address (listenSearchUrl).
+ */
+export function isYouTubeSearch(url: string, homes: ListenHomes): boolean {
+  const u = parse(url)
+  const h = parse(homes.youtube)
+  return !!u && !!h && u.origin === h.origin && u.pathname === new URL('search', h).pathname
+}
+
 /** Whether a page may be handed to the system browser (web pages only, never files or app links). */
 export function isWebUrl(url: string): boolean {
   const u = parse(url)
@@ -73,14 +83,14 @@ export function searchWords(query: string): string {
 }
 
 /**
- * The service's own search page for these words (its home page when there are none). Spotify's results are
- * /search/results/<words>, in the panel and in a browser alike (its older /search/<words> now goes back to
- * recent searches).
+ * The service's own search page for these words (its home page when there are none). On Spotify, its own
+ * Songs page, /search/song/<words> (D211): just the songs, in the panel and in a browser alike (its older
+ * /search/<words> goes back to recent searches; /search/results/<words> mixes in artists, albums and the rest).
  */
 export function listenSearchUrl(service: ListenService, home: string, query: string): string {
   const words = searchWords(query)
   if (!words) return home
-  if (service === 'spotify') return new URL(`search/results/${encodeURIComponent(words)}`, home).toString()
+  if (service === 'spotify') return new URL(`search/song/${encodeURIComponent(words)}`, home).toString()
   const u = new URL('search', home)
   u.searchParams.set('q', words)
   return u.toString()

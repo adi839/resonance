@@ -1,10 +1,14 @@
 import { app, session, type WebContents } from 'electron'
-import { isListenPage, isWebUrl, LISTEN_PARTITION, serviceOfPage, type ListenHomes, type ListenService } from '@shared/listenOnline'
+import { isListenPage, isWebUrl, isYouTubeSearch, LISTEN_PARTITION, serviceOfPage, type ListenHomes, type ListenService } from '@shared/listenOnline'
 
 /**
  * Just the music (D200): in the panel, YouTube Music's own top bar (logo, its search box, account) and its
- * side menu are hidden: the panel's search box and buttons stand in for them, and the results, artist
- * photos, covers and its player bar get the room. Looks only: ads, the player and its pages are untouched.
+ * side menu are hidden: the panel's search box and buttons stand in for them.
+ * Only the songs (D210): its filters and every result that doesn't play (artists, albums, playlists,
+ * podcasts, profiles), the rows' menus, the player's tabs (Up next, Lyrics, Comments, Related) and its menu
+ * are hidden too, home keeps only its rows of songs, and the names in a row are no longer links to other
+ * pages. The songs, their covers, the player and its ads stay: the ads pay for the free music.
+ * Sideways scrolling is off on html only (D209): on body too, it cut the home page off after its first lines.
  * A user style sheet, so it outranks the page's own; applied again on every page load. If YouTube Music
  * renames these parts, they simply show again.
  */
@@ -15,20 +19,51 @@ ytmusic-app, ytmusic-app-layout { --ytmusic-nav-bar-height: 0px !important; --yt
   --ytmusic-mini-guide-width: 0px !important; }
 ytmusic-search-page, ytmusic-browse-response { padding-top: 6px !important; }
 ytmusic-tabbed-search-results-renderer ytmusic-message-renderer:has(yt-button-renderer) { display: none !important; }
-html, body { overflow-x: hidden !important; }
+html { overflow-x: hidden !important; }
 html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(255, 255, 255, 0.22) transparent !important; }
-ytmusic-chip-cloud-renderer #chips { scrollbar-width: none !important; }
+ytmusic-chip-cloud-renderer,
+ytmusic-tabbed-search-results-renderer :is(ytmusic-item-section-renderer, ytmusic-card-shelf-renderer):not(:has(a[href*="watch?v="])),
+ytmusic-browse-response ytmusic-carousel-shelf-renderer:not(:has(ytmusic-responsive-list-item-renderer)),
+ytmusic-responsive-list-item-renderer ytmusic-menu-renderer,
+ytmusic-player-page #side-panel, ytmusic-player-page ytmusic-menu-renderer.context-menu-button { display: none !important; }
+ytmusic-responsive-list-item-renderer .secondary-flex-columns a { pointer-events: none !important; }
 `
+
+/**
+ * Only the songs (D210): on YouTube Music's search page the view presses its own Songs filter, found by
+ * YouTube Music's filter code rather than its label (any language), once its filters show; never twice in a
+ * row, since a second press would turn it off. Nothing is read out of the page.
+ */
+export const SONGS_FILTER = `(() => {
+  const press = (tries) => {
+    if (Date.now() - (window.__resonanceSongsAt || 0) < 3000) return
+    const chip = [...document.querySelectorAll('ytmusic-chip-cloud-chip-renderer')].find((c) =>
+      String(c.data?.navigationEndpoint?.searchEndpoint?.params ?? '').startsWith('EgWKAQII'))
+    if (chip) {
+      if (!chip.hasAttribute('is-selected')) { window.__resonanceSongsAt = Date.now(); chip.click() }
+      return
+    }
+    if (tries < 40) setTimeout(() => press(tries + 1), 250)
+  }
+  press(0)
+})()`
 
 /**
  * The same for Spotify (D204), whose narrow layout the panel always gets: its bottom tabs (Home, Search, Your
  * Library, Premium) and the search box of its search page are hidden, as the panel's own buttons and search
- * box stand in for them; its top bar (sign-in) and its results, photos and filters stay. Looks only.
+ * box stand in for them. Only the songs (D211): its searches open its own Songs page; its filters, top bar
+ * (logo, Open App, menu) and footer are hidden (the room the top bar kept goes too), and home keeps only its
+ * shelves of songs. Its Premium banner stays (an ad, with its own close button). Looks only.
  */
 export const SPOTIFY_STYLE = `
 [data-testid="bottom-tab-navigation"] { display: none !important; }
 [data-testid="search-page"] div:has(> div > input[data-testid="search-input"]) { display: none !important; }
-html, body { overflow-x: hidden !important; }
+[data-testid="entity-view-top-bar"], [data-testid="masthead-footer"],
+[data-testid="search-page"] > div:has([data-testid="filter-chips-container"]),
+div:has(> [data-testid="carousel-mwp"]):not(:has(a[href^="/track/"])) { display: none !important; }
+[data-testid="entity-view-top-bar"] + * > :first-child { margin-top: 0 !important; }
+[data-testid="search-page"] { padding-top: 6px !important; }
+html { overflow-x: hidden !important; }
 html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(255, 255, 255, 0.22) transparent !important; }
 `
 
@@ -136,9 +171,19 @@ export class ListenOnline {
       event.preventDefault()
       elsewhere(event.url)
     })
+    // a page that asks to stay (YouTube Music while it plays) can't stop the panel's own buttons (D208)
+    guest.on('will-prevent-unload', (event) => event.preventDefault())
+    const songsOnly = (url: string): void => {
+      if (homes && isYouTubeSearch(url, homes)) void guest.executeJavaScript(SONGS_FILTER).catch(() => {})
+    }
     guest.on('dom-ready', () => {
-      const service = homes && serviceOfPage(guest.getURL(), homes)
+      const url = guest.getURL()
+      const service = homes && serviceOfPage(url, homes)
       if (service) void guest.insertCSS(STYLES[service], { cssOrigin: 'user' }).catch(() => {})
+      songsOnly(url)
+    })
+    guest.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) songsOnly(url)
     })
     guest.on('will-redirect', (event) => {
       if (!event.isMainFrame || (homes && isListenPage(event.url, homes))) return
