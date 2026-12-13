@@ -2,6 +2,7 @@ import type { AnalysisStatus } from '../analysis'
 import type { ClearCacheResult, OnlineStatus, StorageUsage } from '../online'
 import type { FreeDownloadPick, FreeDownloadsStatus, FreeSearchResult } from '../freeDownloads'
 import type { ListenHomes } from '../listenOnline'
+import type { UpdateStatus } from '../updates'
 import type {
   AlbumRow,
   ArtistRow,
@@ -128,6 +129,10 @@ export interface InvokeContract {
   'listen:homes': [[], ListenHomes | null]
   'listen:openInBrowser': [[url: string], void]
   'listen:clearData': [[], void]
+  'updates:status': [[], UpdateStatus]
+  'updates:check': [[], UpdateStatus]
+  'updates:restart': [[], void]
+  'updates:openNotes': [[], void]
 }
 
 /** Events (main → renderer). */
@@ -152,6 +157,8 @@ export interface EventContract {
   'window:mini': boolean
   /** free downloads: search or download progress (at most four times a second) */
   'freeDownloads:status': FreeDownloadsStatus
+  /** updates: a check, download progress, ready to install (D213) */
+  'updates:status': UpdateStatus
 }
 
 export type InvokeChannel = keyof InvokeContract
@@ -324,5 +331,16 @@ export interface ResonanceApi {
     openInBrowser(url: string): Promise<void>
     /** the view's cookies, sign-in and cache */
     clearData(): Promise<void>
+  }
+  /** Updates from the app's GitHub releases (D213): installed when the app closes */
+  updates: {
+    status(): Promise<UpdateStatus>
+    onStatus(cb: (s: UpdateStatus) => void): Unsubscribe
+    /** Check now (answered from the last check when that was less than 30 s ago) */
+    check(): Promise<UpdateStatus>
+    /** close the app, install the downloaded update and open the app again */
+    restart(): Promise<void>
+    /** the release's page on GitHub (the downloaded version's, else this one's), in the browser */
+    openNotes(): Promise<void>
   }
 }

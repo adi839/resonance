@@ -196,6 +196,27 @@ songs after 1.4.0, D208–D211:
 4. When a scan or a watcher batch ends (or a delta arrives outside a scan), `syncFolders` does the same for
    every followed folder, and `playlists:changed` goes out if any song joined.
 
+**Updates** (after 1.5.0, D213–D217: `shared/updates.ts`, `main/services/updates.ts`, `main/updater.ts`,
+`renderer/src/stores/updates.ts`)
+1. `createUpdater` sets up electron-updater's `NsisUpdater` for an installed copy only (its uninstaller beside
+   the exe), with the feed from `resources/app-update.yml` (GitHub, adi839/resonance). It downloads and installs
+   nothing by itself: `autoDownload` and `autoInstallOnAppQuit` are off, and its per-copy id header goes out
+   blank. Tests get a generic feed on localhost (`updateConfigPath` in the test profile) and an install that is
+   only written down.
+2. `UpdateService.start()` checks 30 s after launch, then whenever `autoCheckDue` says so (every 4 h, a pending
+   newer version right away, 30 min after a failure). The time of the last check and the version it saw are
+   kept in `kv` (`updates`). A check runs only with the online switch and **Update automatically** on; **Check
+   now** needs only the online switch. Each check has a 20 s timeout.
+3. A newer version downloads into electron-updater's cache with a `CancellationToken`. 60 s without progress
+   cancels it, and so does a switch going off. electron-updater checks its size and SHA-512 against
+   `latest.yml`. `updates:status` reports each step (checking, downloading with its percent, ready, or why it
+   failed).
+4. On quit, `before-quit` saves and closes everything as before, then calls `UpdateService.quitting()`: a ready
+   update runs the installer silently (`--updated /S`, plus `--force-run` after **Restart now**). It doesn't
+   run after the window's `session-end` (Windows shutting down or signing out).
+5. The renderer follows `updates:status` once per window (`followUpdates`): a toast when a download is ready
+   and on the first launch after an update, the sidebar's **Update ready · Restart**, and Settings → Updates.
+
 ---
 
 ## 3. Database schema (SQLite, better-sqlite3)
@@ -546,6 +567,12 @@ interface ResonanceApi {
     homes(): Promise<ListenHomes | null>;                            // { youtube, spotify } (localhost mocks in tests); null: off
     openInBrowser(url: string): Promise<void>;                       // web pages only
     clearData(): Promise<void>;                                      // its cookies, cache and storage
+  };
+  updates: {                                                       // updates from GitHub, after 1.5.0 (D213–D217)
+    status(): Promise<UpdateStatus>;  onStatus(cb: (s: UpdateStatus) => void): Unsubscribe;
+    check(): Promise<UpdateStatus>;                                  // Check now (the last answer within 30 s)
+    restart(): Promise<void>;                                        // close, install silently, open again
+    openNotes(): Promise<void>;                                      // the release's page on GitHub, in the browser
   };
   app: {
     version(): Promise<string>;  platform: string;
@@ -910,6 +937,11 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   again*; the globe in the player bar and the sidebar item open and close it. After 1.3.0 (D204–D205): the
   **YouTube Music / Spotify** switch above the search box, and on Spotify a note with *open this page there*.
   After 1.4.0 (D210–D211): only the songs show, with the player and its ads.
+- **Updates** (after 1.5.0, D213–D217): Settings → Updates has the **Update automatically** switch, a line
+  saying where things stand (up to date and when it checked, downloading with its percent, ready, or why it
+  failed), **What's new**, and **Check now** or **Restart now**. A ready update also shows above Settings in the
+  sidebar (**Update ready · Restart**), with one toast when it becomes ready and one on the first launch after
+  an update.
 - **Playlist from a folder** (after 1.2.0, D201): *+ → Playlist from a folder…*, *Make a playlist* / *Open its
   playlist* in Library → Folders, and on the playlist page "Follows the folder …" with *Show the folder* and
   *Stop following the folder* in its menu.
@@ -961,20 +993,21 @@ resonance/
    │  ├─ types.ts  settings.ts  playlists.ts  online.ts  analysis.ts  tags.ts (Edit tags: fields, limits, diffs)
    │  │  freeDownloads.ts (free downloads: types, limits, licences, safe file names)
    │  │  listenOnline.ts (Listen online: its pages, search URLs, partition)
+   │  │  updates.ts (updates: status, versions, the schedule)
    │  ├─ core/  queue  shuffle  playClassifier  lrc  filenameParser  artists  normalize  fuzzy  palette  color
    │  │         spectrum  audioFeatures  audioDsp  audioFormats  listenClock  localTime  playlistMatch  importParsers
    │  │         recommender/ affinity  cooccurrence  similarity  kmeans  mixes  radio
    │  └─ i18n/  en.ts  index.ts
    ├─ main/
    │  ├─ index.ts (wiring)  windows.ts  desktop.ts (tray, thumbar, media keys)  miniPlayer.ts  protocol.ts  paths.ts
-   │  │  listenOnline.ts (the webview's guard and style sheet)
+   │  │  listenOnline.ts (the webview's guard and style sheet)  updater.ts (electron-updater, set up)
    │  ├─ db/  connection.ts  migrations.ts  libraryRepo.ts  searchIndex.ts
    │  ├─ ipc/  router.ts  schemas.ts (zod)
    │  ├─ scan/  scanner.ts  walk.ts  metadata.ts  covers.ts  writer.ts  messages.ts   (inside the scanner worker)
    │  ├─ tags/  tagFile.ts (node-taglib-sharp: read, safe write, verification; inside the tags worker)
    │  ├─ services/  folders  watcher  scannerController  settings  playerState  history  stats  analytics  search
    │  │             lyrics  lyricsLocal  feedback  features  recommender  playlists  smartRules  playlistMatcher
-   │  │             enrichment  storage  tagEditor  freeDownloads
+   │  │             enrichment  storage  tagEditor  freeDownloads  updates
    │  ├─ net/  netClient.ts (online switch, queue per host, timeouts, cache, file downloads)  lrclib.ts  coverArt.ts
    │  │        lastfm.ts  internetArchive.ts  ccmixter.ts
    │  └─ workers/  scanner.worker.ts  analytics.worker.ts (stats, Wrapped, recommender, playlist matching)  tags.worker.ts
@@ -985,7 +1018,7 @@ resonance/
          ├─ main.tsx  App.tsx (routes, shortcuts, mini mode)  styles.css
          ├─ audio/  engine.ts  mediaSession.ts  playTracker.ts  usePosition.ts
          ├─ stores/  player  playerPersist  library  playlists  settings  feedback  recs  lyrics  toast  ui  tagEditor
-         │           freeDownloads  listenOnline
+         │           freeDownloads  listenOnline  updates
          ├─ pages/   Home  Search  Library  Album  Artist  Genre  Playlist  Liked  Mix  Stats  Settings  Onboarding
          ├─ components/  layout/ (Sidebar, TopBar, PlayerBar, RightPanel)  tracks/  cards/  menus/  playlists/
          │               mini/  nowplaying/  lyrics/  queue/  stats/  wrapped/  mixes/  settings/  tags/  listen/  common/
@@ -1037,6 +1070,10 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     search addresses and YouTube Music's search page (`shared/listenOnline.test.ts`);
     folder playlists in `main/services/playlists.test.ts` (order, one per folder, later songs once, removed
     ones stay out, missing files, stop following, deleting).
+  - Updates (D218): versions, the schedule and error kinds (`shared/updates.test.ts`); the update service with
+    a stand-in updater (`main/services/updates.test.ts`: switches, timeouts, stalled and damaged downloads,
+    install on close and Restart now, nothing during shutdown, late answers dropped, the notice after an
+    update).
 - Repository tests run against an in-memory SQLite DB (better-sqlite3 built for Node, alongside the
   Electron build); the search service and index writer are tested this way with the real migrations
   (`main/services/search.test.ts`); `BENCH=1` runs the 20k-track search benchmark.
@@ -1047,7 +1084,8 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
   Edit tags on a copy of a fixture song, free downloads, restart: 184 checks). It serves mock LRCLIB,
   MusicBrainz, Cover Art Archive, Last.fm, Internet Archive and ccMixter servers on localhost; their
   `RESONANCE_*_URL` overrides (and `RESONANCE_DOWNLOADS_DIR`) are honoured only with `RESONANCE_TEST_HOOKS`,
-  so no test reaches a real service. `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
+  so no test reaches a real service. The update feed is a mock too (`RESONANCE_UPDATE_URL`): this version, a
+  damaged one and a good one, and the installer run is only written down (D218). `SMOKE_EXE=<Resonance.exe>` runs the same checks against a packaged build.
   `scripts/scale.mjs` checks 20k tracks (scan, scroll, search, recommendations, playlists, import), and
   `scripts/screenshots.mjs` retakes the README screenshots.
 - ESLint + Prettier, and `tsc --noEmit` per process project.
@@ -1070,6 +1108,10 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
   which also ties every installer to a commit (D142). `SMOKE_EXE=<…>/win-unpacked/Resonance.exe npm run
   smoke` runs the whole smoke test against the packaged app.
 - Unsigned (no certificate): SmartScreen asks once ("More info → Run anyway").
+- Updates (D213): `publish` (GitHub, adi839/resonance) makes electron-builder write `resources/app-update.yml`
+  into the app and `latest.yml` beside the installer; `npm run dist` passes `--publish never`. Each GitHub
+  release attaches `Resonance-Setup-<version>.exe`, its `.blockmap` (for smaller downloads later) and
+  `latest.yml`; without `latest.yml` installed copies can't see the release.
 - User data in `%APPDATA%/Resonance`: `resonance.db`, `covers/`, `logs/`; kept on uninstall.
 
 ---
@@ -1090,3 +1132,4 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | After 1.2.0 ✓ | **Listen online** (1.3.0): YouTube Music's own pages in a locked-down panel with Resonance's search box, one player at a time, media keys, just the music (D196–D200); **playlists from folders** that follow them (§5.9, D201–D202) |
 | After 1.3.0 ✓ | **YouTube Music / Spotify switch** (1.4.0): the panel searches either service; Spotify's pages for searching and browsing, its songs in the browser (D204–D207) |
 | After 1.4.0 ✓ | **Just the songs** (1.5.0): the panel shows only the songs, their player and its ads, through YouTube Music's own Songs filter and Spotify's Songs page; the panel's buttons work while a song plays, and YouTube Music's home scrolls again (D208–D212) |
+| After 1.5.0 ✓ | **Updates from GitHub** (1.6.0): electron-updater with the app's GitHub releases, checks every 4 hours under the online switch, background download checked against its SHA-512, silent install when the app closes or with Restart now, Settings → Updates and the sidebar's Update ready (D213–D218) |

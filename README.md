@@ -37,6 +37,8 @@
 - 🌐 **Listen online**: search for any song or artist on YouTube Music or Spotify, in a panel beside your
   library that shows just the songs; YouTube Music plays them right there, free with its ads.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
+- 🔄 **Updates itself**: new versions come from this page's releases, download in the background and install
+  when you close the app.
 - 🔒 **Private**: everything stays on your computer; the online extras are optional.
 
 ## Screenshots
@@ -127,7 +129,10 @@ and lyrics were written for the tests: real lyrics belong to their authors.</sub
 
 Your library database, listening history, playlists and cover cache live in `%APPDATA%\Resonance`.
 Uninstalling keeps them, so reinstalling picks up where you left off; delete that folder to remove them too.
-Updating is the same as installing: run the newer installer over the old version.
+From 1.6.0 on, Resonance updates itself: it checks this repository's releases every few hours, downloads a
+newer version in the background and installs it when you close the app (or right away with **Restart now**).
+**Settings → Updates** shows where things stand and turns it off. For an older version, run the newer
+installer over it once.
 
 ## Features
 
@@ -194,6 +199,10 @@ Updating is the same as installing: run the newer installer over the old version
   MusicBrainz and the Cover Art Archive, similar artists and tags from Last.fm with your own free API
   key, which make recommendations better, free downloads for missing playlist songs and Listen online.
   **Settings → Storage** shows what Resonance keeps on disk and clears the cache.
+- **Updates** (Settings → Updates): new versions from this repository's releases, checked every few hours,
+  downloaded in the background and installed silently when you close the app; the download must match its
+  SHA-512 checksum. **Check now**, **Restart now** and **What's new** are there too, and *Update ready* shows
+  in the sidebar.
 
 ### Importing a playlist
 
@@ -219,7 +228,9 @@ never touches the network. When they are on, only what a lookup needs is sent:
   songs, to the Internet Archive and ccMixter; then the files you confirmed are downloaded from them;
 - Listen online (only when you search or play there): YouTube, or Spotify when you switch to it, sees what
   you search and play, as on its website. Their cookies and cache are kept apart from the rest of the app;
-  **Settings → Listen online data → Clear** deletes them.
+  **Settings → Listen online data → Clear** deletes them;
+- updates (unless you turn off **Settings → Updates → Update automatically**): GitHub is asked for this
+  repository's latest release, and a newer installer is downloaded from it. Nothing about you is sent.
 
 If you fill in *Contact for online services*, it is added to these requests (MusicBrainz and LRCLIB ask
 apps for a way to reach whoever runs them); otherwise nothing about you or your listening is sent. Your audio files are never modified,

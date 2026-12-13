@@ -143,6 +143,13 @@ const api: ResonanceApi = {
     homes: () => invoke('listen:homes'),
     openInBrowser: (url) => invoke('listen:openInBrowser', url),
     clearData: () => invoke('listen:clearData')
+  },
+  updates: {
+    status: () => invoke('updates:status'),
+    onStatus: (cb) => on('updates:status', cb),
+    check: () => invoke('updates:check'),
+    restart: () => invoke('updates:restart'),
+    openNotes: () => invoke('updates:openNotes')
   }
 }
 

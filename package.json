@@ -16,10 +16,11 @@
     "smoke": "node scripts/smoke.mjs",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "postinstall": "electron-builder install-app-deps",
-    "dist": "electron-vite build && electron-builder --win nsis"
+    "dist": "electron-vite build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
+    "electron-updater": "^6.8.11",
     "node-taglib-sharp": "6.0.3",
     "sharp": "^0.35.6"
   },

@@ -25,6 +25,13 @@ npmRebuild: false
 electronLanguages:
   - en-US
   - ro
+# Updates (D213): electron-builder writes resources/app-update.yml from this, and latest.yml beside the
+# installer. Nothing is published by the build (--publish never): the release is made by hand with the
+# installer, its .blockmap and latest.yml attached (D142).
+publish:
+  provider: github
+  owner: adi839
+  repo: resonance
 win:
   target:
     - target: nsis

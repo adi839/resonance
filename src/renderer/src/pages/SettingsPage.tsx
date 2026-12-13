@@ -16,6 +16,8 @@ import { useUi } from '../stores/ui'
 import { ConfirmDialog } from '../components/common/ConfirmDialog'
 import { toast } from '../stores/toast'
 import { listenNav } from '../stores/listenOnline'
+import { followUpdates, useUpdates } from '../stores/updates'
+import type { UpdateStatus } from '@shared/updates'
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -341,6 +343,74 @@ function DesktopSection({ settings }: { settings: Settings | null }) {
   )
 }
 
+/** What the update line says (D213–D218). */
+function updateStatusText(s: UpdateStatus, online: boolean): string {
+  if (s.state === 'unavailable') return t('updates.unavailable')
+  if (s.state === 'ready' && s.version) return t('updates.ready', { version: s.version })
+  if (!online) return t('updates.offline')
+  switch (s.state) {
+    case 'checking':
+      return t('updates.checking')
+    case 'downloading':
+      return t('updates.downloading', { version: s.version ?? '', percent: s.percent ?? 0 })
+    case 'upToDate':
+      return s.checkedAt ? `${t('updates.upToDate', { version: s.current })} · ${t('updates.checked', { when: formatRelative(s.checkedAt) })}` : t('updates.upToDate', { version: s.current })
+    case 'error':
+      return t(`updates.${s.error ?? 'failed'}`)
+    default:
+      return s.checkedAt ? t('updates.lastChecked', { when: formatRelative(s.checkedAt) }) : t('updates.idle')
+  }
+}
+
+/** Updates from the app's GitHub releases (D213): downloaded in the background, installed when the app closes. */
+function UpdatesSection() {
+  const online = useSettings((s) => s.settings?.online)
+  const update = useSettings((s) => s.update)
+  const status = useUpdates((s) => s.status)
+  useEffect(() => followUpdates(), [])
+  if (!online) return null
+  const state = status?.state
+  const busy = state === 'checking' || state === 'downloading'
+  return (
+    <Section title={t('updates.title')} hint={t('updates.hint')}>
+      <SwitchRow
+        label={t('updates.auto')}
+        hint={t('updates.autoHint')}
+        checked={online.autoUpdate}
+        disabled={!online.enabled || state === 'unavailable'}
+        onChange={(v) => void update({ online: { autoUpdate: v } })}
+      />
+      <div className="mt-5 flex items-center justify-between gap-4">
+        <p className={cn('min-w-0 text-sm', state === 'error' && online.enabled ? 'text-red-400' : 'text-muted')} data-testid="update-status" aria-live="polite">
+          {status ? updateStatusText(status, online.enabled) : '…'}
+        </p>
+        <div className="flex shrink-0 items-center gap-2">
+          {status && state !== 'unavailable' && (
+            <Button variant="ghost" onClick={() => void window.resonance.updates.openNotes()} data-testid="update-notes">
+              {t('updates.notes')}
+            </Button>
+          )}
+          {state === 'ready' ? (
+            <Button variant="primary" onClick={() => void window.resonance.updates.restart()} data-testid="update-restart-now">
+              {t('updates.restart')}
+            </Button>
+          ) : (
+            <Button onClick={() => void window.resonance.updates.check()} disabled={!status || state === 'unavailable' || busy || !online.enabled} data-testid="update-check">
+              <RefreshCw className={cn('h-4 w-4', state === 'checking' && 'animate-spin')} />
+              {t('updates.check')}
+            </Button>
+          )}
+        </div>
+      </div>
+      {state === 'downloading' && (
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-fg/[0.08]" aria-hidden>
+          <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${status?.percent ?? 0}%` }} />
+        </div>
+      )}
+    </Section>
+  )
+}
+
 function StorageRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-4 py-1.5">
@@ -630,6 +700,8 @@ export function SettingsPage() {
       <HistorySection />
 
       <StorageSection />
+
+      <UpdatesSection />
 
       <Section title={t('settings.about')}>
         <p className="text-sm text-muted">

@@ -5,7 +5,7 @@
  * screenshots every main view, plays/seeks/skips, and exercises the folder watcher.
  * Screenshots and a JSON report land in .test-data/smoke/.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -25,6 +25,8 @@ const onboardingProfile = join(root, '.test-data', 'profile-onboarding')
 // free downloads (D186) go here instead of the Music folder; the song comes from fixtures/online
 const downloadsDir = join(root, '.test-data', 'free-downloads')
 const freeSong = join(root, 'fixtures', 'online', 'Free Signal - Open Road.mp3')
+// the updater keeps its downloads under %LOCALAPPDATA%: tests point that here (D218)
+const localAppData = join(root, '.test-data', 'localappdata')
 
 if (packagedExe ? !existsSync(packagedExe) : !existsSync(join(root, 'out', 'main', 'index.js'))) throw new Error(packagedExe ? `No such file: ${packagedExe}` : 'Run `npm run build` first')
 if (!existsSync(library)) throw new Error('Run `npm run fixtures` first')
@@ -35,6 +37,7 @@ rmSync(join(library, 'Tag Edit Test'), { recursive: true, force: true }) // left
 rmSync(profile, { recursive: true, force: true })
 rmSync(onboardingProfile, { recursive: true, force: true })
 rmSync(downloadsDir, { recursive: true, force: true })
+rmSync(localAppData, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
 const report = { checks: [], console: [], data: {} }
@@ -222,6 +225,46 @@ const ytmMock = createServer((req, res) => {
 await new Promise((r) => ytmMock.listen(0, '127.0.0.1', r))
 const ytmHome = `http://127.0.0.1:${ytmMock.address().port}/ytm/`
 const spotifyHome = `http://127.0.0.1:${ytmMock.address().port}/spotify/`
+
+/* Mock update feed (D218): latest.yml and an "installer" on localhost, laid out like a GitHub release. The app
+   never reaches GitHub in tests and never runs what it downloads: it writes update-install.json instead.
+   mode: 'none' offers this version, 'bad' 9.9.8 whose file doesn't match its SHA-512, 'good' 9.9.9. */
+const appVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+const installerBytes = randomBytes(1_536_000)
+const installerSha = createHash('sha512').update(installerBytes).digest('base64')
+const damagedBytes = Buffer.from(installerBytes)
+damagedBytes[1000] ^= 0xff
+const updateMock = { mode: 'none', hits: 0, installerHits: 0 }
+const updateServer = createServer((req, res) => {
+  updateMock.hits++
+  const u = new URL(req.url, 'http://x')
+  if (u.pathname === '/updates/latest.yml') {
+    const version = updateMock.mode === 'good' ? '9.9.9' : updateMock.mode === 'bad' ? '9.9.8' : appVersion
+    const file = `Resonance-Setup-${version}.exe`
+    res.setHeader('content-type', 'text/yaml')
+    return res.end(`version: ${version}\nfiles:\n  - url: ${file}\n    sha512: ${installerSha}\n    size: ${installerBytes.length}\npath: ${file}\nsha512: ${installerSha}\nreleaseDate: '2026-12-13T10:00:00.000Z'\n`)
+  }
+  const m = /^\/updates\/Resonance-Setup-(9\.9\.[89])\.exe$/.exec(u.pathname)
+  if (m) {
+    updateMock.installerHits++
+    const data = m[1] === '9.9.9' ? installerBytes : damagedBytes
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length })
+    // slowly, so the download can be seen
+    let at = 0
+    const send = () => {
+      if (at >= data.length) return res.end()
+      res.write(data.subarray(at, at + 96 * 1024))
+      at += 96 * 1024
+      setTimeout(send, 80)
+    }
+    return send()
+  }
+  res.statusCode = 404
+  res.end()
+})
+await new Promise((r) => updateServer.listen(0, '127.0.0.1', r))
+const updateUrl = `http://127.0.0.1:${updateServer.address().port}/updates/`
+const installRecord = join(profile, 'update-install.json')
 async function until(fn, timeout = 15000, step = 200) {
   const end = Date.now() + timeout
   let last
@@ -242,7 +285,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, RESONANCE_LISTEN_SPOTIFY_URL: spotifyHome, ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, RESONANCE_LISTEN_SPOTIFY_URL: spotifyHome, RESONANCE_UPDATE_URL: updateUrl, RESONANCE_UPDATE_DELAY_MS: '2500', LOCALAPPDATA: localAppData, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -1911,6 +1954,76 @@ if (tagRow) {
   rmSync(join(root, '.test-data', 'folder-playlist'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }
 
+/* ───────── 3o. Updates (D213–D218): from the mock feed; nothing is ever installed in tests ───────── */
+{
+  const U = () => win.evaluate(() => window.resonance.updates.status())
+  const statusText = () => win.getByTestId('update-status').textContent()
+  const first = await U()
+  await go(win, '#/settings')
+  await win.getByTestId('update-status').scrollIntoViewIfNeeded()
+  const upText = await statusText()
+  check('the automatic check after launch finds the app up to date, and Settings → Updates says so', first.state === 'upToDate' && first.current === appVersion && first.checkedAt > 0 && /is up to date/.test(upText) && upText.includes(appVersion), { first, upText })
+
+  // online features off: Check now sends nothing and says why
+  await win.evaluate(() => window.resonance.settings.set({ online: { enabled: false } }))
+  await sleep(300)
+  const hits0 = updateMock.hits
+  const buttonOff = await win.getByTestId('update-check').isDisabled()
+  await win.evaluate(() => window.resonance.updates.check())
+  await sleep(600)
+  const off = await U()
+  const offText = await statusText()
+  check('with online features off, nothing is sent: Check now is off and says why', updateMock.hits === hits0 && buttonOff && off.error === 'offline' && /Turn on online features/.test(offText), { off, offText, sent: updateMock.hits - hits0 })
+  await win.evaluate(() => window.resonance.settings.set({ online: { enabled: true } }))
+  await sleep(300)
+
+  // a download that doesn't match its SHA-512 is dropped
+  updateMock.mode = 'bad'
+  await win.getByTestId('update-check').click()
+  const bad = await until(async () => { const s = await U(); return s.state === 'error' ? s : null }, 20000, 200)
+  const badText = await statusText()
+  check('a download that doesn’t match its SHA-512 is dropped, and the line says so', bad?.error === 'damaged' && /damaged, so it won’t be installed/.test(badText) && (await win.getByTestId('update-ready').count()) === 0, { bad, badText })
+
+  // a good one downloads in the background, then waits for the app to close
+  updateMock.mode = 'good'
+  const fetched0 = updateMock.installerHits
+  await win.getByTestId('update-check').click()
+  const downloading = await until(async () => { const s = await U(); return s.state === 'downloading' && s.version === '9.9.9' ? s : null }, 10000, 100)
+  await sleep(400)
+  await shot(win, '50-update-downloading')
+  const ready = await until(async () => { const s = await U(); return s.state === 'ready' ? s : null }, 30000, 200)
+  const readyText = await statusText()
+  const toastSeen = await win.getByText('Resonance 9.9.9 is ready: it installs when you close the app').isVisible().catch(() => false)
+  check('a newer version downloads in the background (its progress shown), then waits for the app to close', !!downloading && ready?.version === '9.9.9' && /Resonance 9\.9\.9 is ready\. It installs when you close the app\./.test(readyText) && updateMock.installerHits === fetched0 + 1, { downloading: !!downloading, ready, readyText })
+  const pill = await win.getByTestId('update-ready').isVisible().catch(() => false)
+  check('…a toast says it once, and the sidebar offers Restart', toastSeen && pill && (await win.getByTestId('update-restart').isVisible().catch(() => false)), { toastSeen, pill })
+  await shot(win, '51-update-ready')
+  check('…kept in the updater’s cache, nothing installed yet', existsSync(join(localAppData, 'resonance-updater-test', 'pending', 'Resonance-Setup-9.9.9.exe')) && !existsSync(installRecord))
+
+  // What's new: the release's page on GitHub, in the browser
+  await win.getByTestId('update-notes').click()
+  await sleep(300)
+  const notes = await app.evaluate(() => globalThis.__resonance.testHooks.external.slice(-1)[0])
+  check('What’s new opens the release’s page on GitHub', notes === 'https://github.com/adi839/resonance/releases/tag/v9.9.9', notes)
+
+  // Update automatically off forgets it; on again it is ready at once, from the cache
+  const autoSwitch = win.getByRole('switch', { name: 'Update automatically' })
+  await autoSwitch.click()
+  const forgot = await until(async () => { const s = await U(); return s.state === 'idle' ? s : null }, 5000, 100)
+  await sleep(500)
+  const pillGone = (await win.getByTestId('update-ready').count()) === 0
+  await autoSwitch.click()
+  const back = await until(async () => { const s = await U(); return s.state === 'ready' ? s : null }, 15000, 200)
+  check('Update automatically off forgets the download; on again it is ready at once, from the cache', !!forgot && pillGone && back?.version === '9.9.9' && updateMock.installerHits === fetched0 + 1, { forgot: !!forgot, pillGone, back, fetched: updateMock.installerHits - fetched0 })
+  // the next launch finds an older version recorded as the one that ran last: the notice after an update (D217)
+  await app.evaluate(() => {
+    const db = globalThis.__resonance.db
+    const m = JSON.parse(db.prepare("SELECT value_json FROM kv WHERE key = 'updates'").get().value_json)
+    db.prepare("UPDATE kv SET value_json = ? WHERE key = 'updates'").run(JSON.stringify({ ...m, ranVersion: '1.0.0' }))
+  })
+  await go(win, '#/')
+}
+
 // state to restore: shuffled album, one queued song, paused at ~12 s
 await go(win, `#/album/${glass.id}`)
 await win.locator(`[role="row"][data-track-id="${glassTracks[2].id}"]`).dblclick()
@@ -1933,9 +2046,16 @@ const closed = new Promise((r) => app.once('close', r))
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
 await Promise.race([closed, sleep(10000)])
 
+// the update downloaded in 3o installed when the app closed (recorded only, D215)
+const closeInstall = existsSync(installRecord) ? JSON.parse(readFileSync(installRecord, 'utf8')) : null
+check('closing the app installs a downloaded update silently, without opening the app again', closeInstall?.silent === true && closeInstall?.relaunch === false, closeInstall)
+rmSync(installRecord, { force: true })
+
 /* ───────── 4. Restart: state comes back, paused ───────── */
 {
   const { app: app2, win: win2 } = await launch({ RESONANCE_USER_DATA: profile, RESONANCE_TEST_FOLDERS: library })
+  const updatedToast = await until(() => win2.getByText(`Resonance was updated to ${appVersion}`).isVisible().catch(() => false), 8000, 100)
+  check('the first launch after an update says so once', updatedToast)
   const P2 = () => win2.evaluate(() => window.__resonanceDebug.player())
   const restored = await until(async () => { const p = await P2(); return p.currentId != null && p.durationMs > 0 ? p : null }, 15000, 200)
   await sleep(800)
@@ -1973,15 +2093,27 @@ await Promise.race([closed, sleep(10000)])
   check('close to tray hides the window instead of quitting', hidden)
   await win2.evaluate(() => window.resonance.settings.set({ ui: { closeToTray: false } }))
 
+  // the update downloaded before the restart is ready again, from the cache, without being fetched again
+  const again = await until(() => win2.evaluate(async () => { const s = await window.resonance.updates.status(); return s.state === 'ready' ? s : null }), 15000, 200)
+  check('after a restart the downloaded update is ready again without being downloaded twice', again?.version === '9.9.9' && updateMock.installerHits === 2, { again, fetched: updateMock.installerHits })
+
   const errors = report.console.filter((l) => l.startsWith('[error]') || l.startsWith('[pageerror]'))
   check('no renderer errors', errors.length === 0, errors.slice(0, 5))
   report.durationMs = Date.now() - t0
-  await app2.close()
+
+  // Restart now (D215): the app closes itself, everything saved, and the update installs and opens it again
+  const exited = new Promise((r) => app2.once('close', r))
+  await win2.getByTestId('update-restart').click()
+  await Promise.race([exited, sleep(15000)])
+  const restartInstall = existsSync(installRecord) ? JSON.parse(readFileSync(installRecord, 'utf8')) : null
+  check('Restart now closes the app and installs the update silently, opening the app again after', restartInstall?.silent === true && restartInstall?.relaunch === true, restartInstall)
+  await app2.close().catch(() => {})
 }
 
 lrclib.close()
 freeMock.close()
 ytmMock.close()
+updateServer.close()
 writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 console.log(`\n${report.checks.length - failed}/${report.checks.length} checks passed — screenshots in .test-data/smoke`)
 process.exit(failed ? 1 : 0)

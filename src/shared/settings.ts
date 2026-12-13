@@ -39,6 +39,8 @@ export interface Settings {
     listenOnline: boolean
     /** which service its search box and pages use: the panel's switch (D204) */
     listenService: ListenServiceSetting
+    /** new versions from the app's GitHub releases, downloaded in the background, installed on close (D213) */
+    autoUpdate: boolean
   }
   history: { paused: boolean }
   lyrics: { saveLrcFiles: boolean }
@@ -80,7 +82,8 @@ export const DEFAULT_SETTINGS: Settings = {
     downloadFolder: '',
     losslessDownloads: false,
     listenOnline: true,
-    listenService: 'youtube'
+    listenService: 'youtube',
+    autoUpdate: true
   },
   history: { paused: false },
   lyrics: { saveLrcFiles: false },

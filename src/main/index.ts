@@ -20,6 +20,8 @@ import { IA_BASE, InternetArchiveClient } from './net/internetArchive'
 import { CCMIXTER_BASE, CcMixterClient } from './net/ccmixter'
 import { FreeDownloadService } from './services/freeDownloads'
 import { ListenOnline } from './listenOnline'
+import { UpdateService, type UpdateMemory } from './services/updates'
+import { createUpdater, newCancelToken } from './updater'
 import { LISTEN_HOMES } from '@shared/listenOnline'
 import { EnrichmentService } from './services/enrichment'
 import { StorageService } from './services/storage'
@@ -56,6 +58,7 @@ let features: FeatureService | null = null
 let enrichment: EnrichmentService | null = null
 let tagEditor: TagEditorService | null = null
 let freeDownloads: FreeDownloadService | null = null
+let updates: UpdateService | null = null
 
 /**
  * Ask the renderer for its final player state and wait for it (or 800 ms) — once per quit.
@@ -245,6 +248,36 @@ if (!app.requestSingleInstanceLock()) {
       openExternal: (url) => (testing ? testHooks.external.push(url) : void shell.openExternal(url))
     })
     listen.init()
+    // updates from the app's GitHub releases (D213–D218), installed when the app closes; tests use a local
+    // mock feed and never install
+    const kv = db
+    updates = new UpdateService({
+      updater: createUpdater({ testing, testFeed: process.env.RESONANCE_UPDATE_URL, pretendVersion: (testing && process.env.RESONANCE_UPDATE_AS) || undefined }),
+      current: app.getVersion(),
+      online: () => settings.get().online.enabled,
+      autoUpdate: () => settings.get().online.autoUpdate,
+      memory: {
+        load: () => {
+          const row = kv.prepare("SELECT value_json FROM kv WHERE key = 'updates'").get() as { value_json: string } | undefined
+          let m: Record<string, unknown> = {}
+          try {
+            m = row ? (JSON.parse(row.value_json) as Record<string, unknown>) : {}
+          } catch {
+            m = {}
+          }
+          const text = (v: unknown): string | null => (typeof v === 'string' && v.length <= 64 ? v : null)
+          return { lastCheckAt: typeof m.lastCheckAt === 'number' ? m.lastCheckAt : null, seen: text(m.seen), ranVersion: text(m.ranVersion) }
+        },
+        save: (m: UpdateMemory) => {
+          kv.prepare("INSERT INTO kv (key, value_json) VALUES ('updates', ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json").run(JSON.stringify(m))
+        }
+      },
+      newToken: newCancelToken,
+      quit: () => app.quit(),
+      onStatus: (s) => broadcast('updates:status', s),
+      firstCheckDelayMs: Number(testing && process.env.RESONANCE_UPDATE_DELAY_MS) || undefined
+    })
+    const updating = updates
     desktop = new DesktopIntegration({
       getWindow: () => mainWindow,
       send: (cmd) => broadcast('player:command', cmd),
@@ -253,10 +286,10 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     // test hook (scripts/smoke.mjs): reach the desktop integration from Playwright's main-process evaluate
-    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads, listen }
+    if (process.env.RESONANCE_TEST_HOOKS) (globalThis as Record<string, unknown>).__resonance = { desktop, playerState, history, testHooks, db, netClient, lyrics, feedback, features, playlists, fillPlaceholders, enrichment, storage, mini, tagEditor, freeDownloads: downloads, listen, updates: updating }
 
     registerProtocol(repo, paths.covers)
-    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads, listen })
+    registerIpc({ repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, playlists, covers, libraryVersion: () => libraryVersion, storage, enrichment, mini, tags: tagEditor, freeDownloads: downloads, listen, updates: updating })
 
     let wasScanning = false
     scanner.on('progress', (p) => {
@@ -294,6 +327,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       applyWindowTheme(mainWindow, s.theme)
       desktop?.setGlobalMediaKeys(s.ui.globalMediaKeys)
+      updating.settingsChanged()
     })
 
     // Test/dev hook: pre-seed folders (semicolon-separated) and skip onboarding.
@@ -317,6 +351,8 @@ if (!app.requestSingleInstanceLock()) {
         if (!win.isDestroyed()) win.close()
       })
     })
+    // Windows is shutting down or signing out: no installer may start now (D215)
+    win.on('session-end', () => updating.sessionEnding())
     win.on('closed', () => {
       mainWindow = null
       // the hidden analysis window must not keep the app alive
@@ -338,6 +374,7 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => features?.kick(), Number(process.env.RESONANCE_TEST_HOOKS && process.env.RESONANCE_ANALYSIS_DELAY_MS) || 10_000)
     setTimeout(() => void fillPlaceholders(), 15_000)
     setTimeout(() => online.kick(), Number(testing && process.env.RESONANCE_ONLINE_DELAY_MS) || 20_000)
+    updating.start()
   })
 }
 
@@ -352,6 +389,8 @@ app.on('before-quit', (e) => {
   features?.stop()
   enrichment?.stop()
   freeDownloads?.cancel()
+  // no new checks; a download in progress stops (a downloaded update stays, for the end of this)
+  updates?.stop()
   void (async () => {
     try {
       await flushPlayer()
@@ -363,6 +402,12 @@ app.on('before-quit', (e) => {
       await freeDownloads?.stop()
       db?.close()
     } finally {
+      // everything is saved and closed: a downloaded update installs now, silently (D215)
+      try {
+        updates?.quitting()
+      } catch (err) {
+        console.warn('[updates] install failed', err)
+      }
       app.exit(0)
     }
   })()

@@ -31,6 +31,7 @@ import { Cover } from '../Cover'
 import { IconButton, Tooltip } from '../common/controls'
 import { EqBars } from '../tracks/EqBars'
 import { ScanStatus } from './ScanStatus'
+import { UpdateReady } from './UpdateReady'
 
 type Icon = ComponentType<{ className?: string; strokeWidth?: number }>
 
@@ -372,6 +373,7 @@ export function Sidebar() {
 
         <div className="flex flex-col gap-2 border-t border-line px-3 py-2">
           <ScanStatus collapsed={collapsed} />
+          <UpdateReady collapsed={collapsed} />
           <NavItem to="/settings" icon={Settings} label={t('nav.settings')} collapsed={collapsed} />
         </div>
       </div>

@@ -27,6 +27,8 @@ import type { MiniPlayer } from '../miniPlayer'
 import type { TagEditorService } from '../services/tagEditor'
 import type { FreeDownloadService } from '../services/freeDownloads'
 import type { ListenOnline } from '../listenOnline'
+import type { UpdateService } from '../services/updates'
+import { releasePage } from '@shared/updates'
 import { FREE_MAX_DOWNLOADS, FREE_MAX_SEARCH, type FreeDownloadPick } from '@shared/freeDownloads'
 import { TAG_MAX_FILES, type TagWriteItem } from '@shared/tags'
 import { ImportFormatError, parsePlaylistFile } from '@shared/core/importParsers'
@@ -114,6 +116,8 @@ export interface IpcDeps {
   freeDownloads: FreeDownloadService
   /** Listen online: YouTube Music in a locked-down <webview> (D196) */
   listen: ListenOnline
+  /** updates from the app's GitHub releases (D213) */
+  updates: UpdateService
 }
 
 const none = z.tuple([])
@@ -191,7 +195,7 @@ async function exportImage(rect: ExportRect, suggestedName: string): Promise<str
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags, freeDownloads, listen } = deps
+  const { repo, folders, search, settings, scanner, watcher, playerState, desktop, history, analytics, lyrics, feedback, features, storage, enrichment, mini, tags, freeDownloads, listen, updates } = deps
   registerPlaylistIpc(deps)
   const resync = async (): Promise<void> => {
     await watcher.sync(folders.enabled().map((f) => f.path))
@@ -355,6 +359,16 @@ export function registerIpc(deps: IpcDeps): void {
   handle('listen:homes', none, () => listen.homes)
   handle('listen:openInBrowser', z.tuple([z.string().min(1).max(2000)]), (url) => listen.openInBrowser(url))
   handle('listen:clearData', none, () => listen.clearData())
+  handle('updates:status', none, () => updates.status())
+  handle('updates:check', none, () => updates.check(true))
+  handle('updates:restart', none, () => updates.restart())
+  handle('updates:openNotes', none, () => {
+    const s = updates.status()
+    const url = releasePage(s.state === 'ready' || s.state === 'downloading' ? (s.version ?? s.current) : s.current)
+    // tests record the page instead of opening a browser
+    if (process.env.RESONANCE_TEST_HOOKS) testHooks.external.push(url)
+    else void shell.openExternal(url)
+  })
 }
 
 const ruleSchema = z.object({
