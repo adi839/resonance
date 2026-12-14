@@ -166,7 +166,7 @@ Rules:
    file was picked for points at the new song (`fillPlaceholders`, by path), and the playlist plays it.
 
 **Listen online** (after 1.2.0, D196–D200; the YouTube Music / Spotify switch after 1.3.0, D204–D206; just the
-songs after 1.4.0, D208–D211:
+songs after 1.4.0, D208–D211; YouTube itself after 1.7.0, D223–D226:
 `main/listenOnline.ts`, `shared/listenOnline.ts`, `renderer/src/stores/listenOnline.ts`,
 `renderer/src/components/listen/`)
 1. The panel (`OnlinePanel`, right column `rightPanel: 'online'`) opens at its own search box, under the
@@ -176,20 +176,23 @@ songs after 1.4.0, D208–D211:
 2. The `<webview>` lives in `ListenOnlineHost`, outside the pages: it is positioned over the panel's lower part
    while the panel is open and hidden (kept, still playing) when it closes.
 3. Main checks every webview before it attaches (no preload, sandbox, its own partition), keeps its pages to
-   the two services and their sign-in pages (others go to the browser through `ListenOnline.toBrowser`, at
-   most 3 in 10 s), cancels its downloads and, while the feature is off, every request; on each page load of a
-   service it inserts that service's user style sheet (`serviceOfPage`), which hides its own navigation and
-   search box (D200, D206) and everything but the songs, their player and its ads (D210, D211). On YouTube
+   the three services and their sign-in pages (others go to the browser through `ListenOnline.toBrowser`, at
+   most 3 in 10 s), grants only copying a link and full screen (D225), cancels its downloads and, while the
+   feature is off, every request; on each page load of a service it inserts that service's user style sheet
+   (`serviceOfPage`), which hides its own navigation and search box (D200, D206) and everything but the songs
+   (on YouTube the videos), their player and its ads (D210, D211, D224). On YouTube
    Music's search page (`isYouTubeSearch`; on load and on in-page navigation) it runs `SONGS_FILTER`, which
    presses YouTube Music's own Songs filter; Spotify's searches go straight to its Songs page. A page can't
    hold the view with `beforeunload` (`will-prevent-unload`, D208). Spotify's songs don't play in the view (no
    Widevine, D205): the panel's link opens the page in the browser.
-4. `media-started-playing` pauses Resonance's player and marks the view as the last player; Resonance's music
-   starting pauses the view. A media key (`player:command` with `key: true`) goes to the last player.
+4. `media-started-playing` pauses Resonance's player and marks the view as the last player, when something in
+   the view plays with sound (a muted preview doesn't, D225); Resonance's music starting pauses the view. A
+   media key (`player:command` with `key: true`) goes to the last player: the service's own buttons.
 5. **Get this song** (after 1.6.0, D219–D221: `renderer/src/stores/getSong.ts`,
    `renderer/src/components/listen/GetSongDialog.tsx`): the panel's button reads the song in the view from its
-   media session (`nowPlayingInListen`, on that click only; not while YouTube's player shows an ad), else takes
-   the last search, and opens the dialog.
+   media session (`nowPlayingInListen`, on that click only; not while YouTube's player shows an ad; on YouTube
+   a video's title and channel made into a song, `songFromVideo`, D226), else takes the last search, and opens
+   the dialog.
    *Add to playlist* creates "Songs to get" if needed, then `playlists.addMissing` → `PlaylistService.addMissing`
    (a placeholder at the end, once per title and artist) and the matcher at once (`matchPlaceholders` in the
    analytics worker), so a song the library has fills in before the dialog answers. *Find a free download*
@@ -947,6 +950,8 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   buttons over the service's pages, a start screen with the last searches, a "didn't load" state with *Try
   again*; the globe in the player bar and the sidebar item open and close it. After 1.3.0 (D204–D205): the
   **YouTube Music / Spotify** switch above the search box, and on Spotify a note with *open this page there*.
+  After 1.7.0 (D223–D226): **YouTube** joins the switch, with just the videos and full screen; *Get this song*
+  becomes an icon beside the three services.
   After 1.4.0 (D210–D211): only the songs show, with the player and its ads. After 1.6.0 (D219–D221): **Get
   this song** beside the switch: a dialog with the song's title and artist (from the song playing in the panel)
   and a playlist; after *Add to playlist*, *Find a free download* and five stores, or "You already have this
@@ -1080,8 +1085,9 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
     down); `NetClient.download` (streaming, progress, limits, redirects, never overwriting, cancel, idle
     timeout, Retry-After); the service from search to filled placeholder with a hand-built MP3 (matching,
     keys only, verification, file names, disk space, cancel), all against in-process fakes.
-  - Listen online and folder playlists (D203, D207, D212): the page and link rules for both services, their
-    search addresses and YouTube Music's search page (`shared/listenOnline.test.ts`);
+  - Listen online and folder playlists (D203, D207, D212, D227): the page and link rules for the services,
+    their search addresses, YouTube Music's search page and a song from a video's title and channel
+    (`shared/listenOnline.test.ts`);
     folder playlists in `main/services/playlists.test.ts` (order, one per folder, later songs once, removed
     ones stay out, missing files, stop following, deleting).
   - Get this song (D222): `addMissing` in `main/services/playlists.test.ts` (at the end, once, a song the
@@ -1149,4 +1155,5 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | After 1.3.0 ✓ | **YouTube Music / Spotify switch** (1.4.0): the panel searches either service; Spotify's pages for searching and browsing, its songs in the browser (D204–D207) |
 | After 1.4.0 ✓ | **Just the songs** (1.5.0): the panel shows only the songs, their player and its ads, through YouTube Music's own Songs filter and Spotify's Songs page; the panel's buttons work while a song plays, and YouTube Music's home scrolls again (D208–D212) |
 | After 1.6.0 ✓ | **Get this song** (1.7.0): a button in the Listen online panel keeps the song playing there in a playlist as a song you don't have, then offers a free download or five stores; never a download from the service (D219–D222) |
+| After 1.7.0 ✓ | **YouTube in Listen online** (1.8.0): YouTube itself beside YouTube Music and Spotify, just the videos and their ads, full screen, muted previews that don't stop Resonance, Get this song from a video's title; never a download (D223–D227) |
 | After 1.5.0 ✓ | **Updates from GitHub** (1.6.0): electron-updater with the app's GitHub releases, checks every 4 hours under the online switch, background download checked against its SHA-512, silent install when the app closes or with Restart now, Settings → Updates and the sidebar's Update ready (D213–D218) |

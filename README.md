@@ -34,9 +34,10 @@
 - 🎤 **Synced lyrics**: from `.lrc` files, the songs' own tags or LRCLIB, following the song line by line.
 - 📋 **Playlists**: smart playlists, playlists that follow a folder, import from Spotify and other players,
   and free, legal downloads for the songs you're missing.
-- 🌐 **Listen online**: search for any song or artist on YouTube Music or Spotify, in a panel beside your
-  library that shows just the songs; YouTube Music plays them right there, free with its ads. **Get this
-  song** keeps one you like in a playlist and finds a free download or a store that sells it.
+- 🌐 **Listen online**: search for any song or artist on YouTube Music, YouTube or Spotify, in a panel beside
+  your library that shows just the songs (or videos); YouTube Music and YouTube play them right there, free
+  with their ads. **Get this song** keeps one you like in a playlist and finds a free download or a store that
+  sells it.
 - 🏷️ **Edit tags** safely: nothing is written until you confirm a list of every change.
 - 🔄 **Updates itself**: new versions come from this page's releases, download in the background and install
   when you close the app.
@@ -166,11 +167,18 @@ installer over it once.
   it remembers your choice): you see Spotify's own Songs page, just the songs. Spotify's songs
   don't play inside the app, because Spotify locks them with DRM that Resonance's browser doesn't have:
   *open this page there* (or ↗) opens the page in your browser, where they play.
-  **Get this song**, beside the switch, takes the song playing in the panel (or the one you type) and keeps it
+  **YouTube**, the third choice on the switch, shows YouTube's own pages with just the videos: the results,
+  then the video you pick with its title and channel, free with its ads. Its full-screen button fills the
+  screen (Esc leaves). Moving the mouse over a result plays a silent preview that doesn't stop Resonance's
+  music; a video with sound does, as on YouTube Music. Resonance downloads nothing from YouTube either. For
+  your own videos, YouTube gives you the files: YouTube Studio → Content → ⋮ beside a video → Download (or
+  Google Takeout for all of them).
+  **Get this song** (≡+ beside the switch) takes the song playing in the panel (or the one you type) and keeps it
   in a playlist (*Songs to get* to start with) as a song you don't have yet, then offers **Find a free
   download** and **Bandcamp, Qobuz, 7digital, Apple Music or Amazon Music**. When you add the song's file to
-  your music folders, it fills its place by itself; if you already have it, it's there at once. Resonance
-  never downloads from YouTube Music or Spotify.
+  your music folders, it fills its place by itself; if you already have it, it's there at once. On YouTube it
+  makes the song from the video's title and channel ("Artist - Title (Official Video)" → the artist and the
+  title). Resonance never downloads from YouTube, YouTube Music or Spotify.
 - **Edit tags**: right-click a song → **Edit tags…** to fix its title, artists, album, album artist, genre,
   year, track or disc number, or right-click an album → **Edit album tags…** to change what all its songs
   share. Before anything is written, Resonance lists every file it will change and each change, old → new;

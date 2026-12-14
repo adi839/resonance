@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { listenSearchUrl, searchWords, type ListenHomes, type ListenService } from '@shared/listenOnline'
+import { listenSearchUrl, searchWords, serviceOfPage, songFromVideo, type ListenHomes, type ListenService } from '@shared/listenOnline'
 import type { PlayerCommand } from '@shared/types'
 import { useSettings } from './settings'
 
@@ -162,17 +162,18 @@ export function pauseListen(): void {
   void view?.executeJavaScript(PAUSE_MEDIA).catch(() => {})
 }
 
-/** The service's own buttons (YouTube Music's or Spotify's), so its player shows the change; a page without
- * them: its media element. */
+/** The service's own buttons (YouTube Music's, YouTube's player's or Spotify's), so its player shows the change;
+ * a page without them: its media element. YouTube's are looked for under its own app only (ytd-app), so YouTube
+ * Music's player, made of the same parts, keeps its own bar's buttons. */
 const KEY_ACTIONS: Partial<Record<PlayerCommand['type'], string>> = {
   toggle: `(() => {
-    const b = document.querySelector('ytmusic-player-bar #play-pause-button, [data-testid="control-button-playpause"]')
+    const b = document.querySelector('ytmusic-player-bar #play-pause-button, [data-testid="control-button-playpause"], ytd-app #movie_player .ytp-play-button')
     if (b) return b.click()
     const m = document.querySelector('video, audio')
     if (m) m.paused ? m.play().catch(() => {}) : m.pause()
   })()`,
-  next: `document.querySelector('ytmusic-player-bar .next-button, [data-testid="control-button-skip-forward"]')?.click()`,
-  prev: `document.querySelector('ytmusic-player-bar .previous-button, [data-testid="control-button-skip-back"]')?.click()`,
+  next: `document.querySelector('ytmusic-player-bar .next-button, [data-testid="control-button-skip-forward"], ytd-app #movie_player .ytp-next-button')?.click()`,
+  prev: `document.querySelector('ytmusic-player-bar .previous-button, [data-testid="control-button-skip-back"], ytd-app #movie_player .ytp-prev-button')?.click()`,
   pause: PAUSE_MEDIA,
   stop: PAUSE_MEDIA
 }
@@ -202,17 +203,24 @@ const NOW_PLAYING = `(() => {
   return { title: s(m.title), artist: s(m.artist), album: s(m.album) }
 })()`
 
-/** The song the view plays or last played; 'ad' while an ad plays; null when it has none (or no view). */
+/**
+ * The song the view plays or last played; 'ad' while an ad plays; null when it has none (or no view). On
+ * YouTube itself it is a video's title and channel, made into the song's title and artist (D226).
+ */
 export async function nowPlayingInListen(): Promise<{ title: string; artist: string; album: string | null } | 'ad' | null> {
-  if (!view) return null
+  const v = view
+  if (!v) return null
   try {
-    const r = (await view.executeJavaScript(NOW_PLAYING)) as unknown
+    const r = (await v.executeJavaScript(NOW_PLAYING)) as unknown
     if (!r || typeof r !== 'object') return null
     const o = r as Record<string, unknown>
     if (o.ad === true) return 'ad'
-    const text = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 200).trim() : '')
+    const text = (x: unknown): string => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, 200).trim() : '')
     const title = text(o.title)
-    return title ? { title, artist: text(o.artist), album: text(o.album) || null } : null
+    if (!title) return null
+    const homes = useListen.getState().homes
+    if (homes && serviceOfPage(v.getURL(), homes) === 'videos') return { ...songFromVideo(title, text(o.artist)), album: null }
+    return { title, artist: text(o.artist), album: text(o.album) || null }
   } catch {
     return null
   }
@@ -229,8 +237,9 @@ function searchOn(service: ListenService, query: string): void {
 }
 
 /**
- * The panel's switch (D204): YouTube Music or Spotify. Once something shows, the other service shows the
- * same search (the words in the box, else the last search), or its home page; before that, nothing loads.
+ * The panel's switch (D204, D223): YouTube Music, YouTube or Spotify. Once something shows, the service picked
+ * shows the same search (the words in the box, else the last search), or its home page; before that, nothing
+ * loads.
  */
 export function setListenService(service: ListenService, words?: string): void {
   if (service === listenService()) return

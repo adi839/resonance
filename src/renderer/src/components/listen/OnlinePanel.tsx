@@ -6,12 +6,13 @@ import { LISTEN_SERVICES } from '@shared/listenOnline'
 import { cn } from '../../lib/util'
 import { clearRecentSearches, closeListenPanel, listenNav, setListenService, useListen, useListenPanelOpen, useListenService } from '../../stores/listenOnline'
 import { openGetSong } from '../../stores/getSong'
-import { IconButton } from '../common/controls'
+import { IconButton, Tooltip } from '../common/controls'
 
 /**
- * Listen online (D196, D204): Resonance's own search box over a small browser with YouTube Music's or
- * Spotify's pages (the switch above the box), in the right column (not a page of its own). The browser lives
- * in ListenOnlineHost and sits over this panel's lower part, so its music goes on after the panel closes.
+ * Listen online (D196, D204, D223): Resonance's own search box over a small browser with YouTube Music's,
+ * YouTube's or Spotify's pages (the switch above the box), in the right column (not a page of its own). The
+ * browser lives in ListenOnlineHost and sits over this panel's lower part, so its music goes on after the panel
+ * closes.
  */
 export function OnlinePanel() {
   const area = useRef<HTMLDivElement>(null)
@@ -73,16 +74,19 @@ export function OnlinePanel() {
             </button>
           ))}
         </div>
-        {/* Get this song (D219): into a playlist, then a free download or a store; never from the service */}
-        <button
-          type="button"
-          onClick={() => void openGetSong()}
-          className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full py-1 pl-2.5 pr-3 text-[13px] font-semibold text-muted ring-1 ring-inset ring-line transition-colors hover:bg-fg/[0.07] hover:text-fg"
-          data-testid="listen-get-song"
-        >
-          <ListPlus className="h-3.5 w-3.5" aria-hidden />
-          {t('getSong.button')}
-        </button>
+        {/* Get this song (D219): into a playlist, then a free download or a store; never from the service. Its
+            name shows on hover: beside three services there is room for its icon only (D223) */}
+        <Tooltip label={t('getSong.button')}>
+          <button
+            type="button"
+            aria-label={t('getSong.button')}
+            onClick={() => void openGetSong()}
+            className="ml-auto flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full text-muted ring-1 ring-inset ring-line transition-colors hover:bg-fg/[0.07] hover:text-fg"
+            data-testid="listen-get-song"
+          >
+            <ListPlus className="h-4 w-4" aria-hidden />
+          </button>
+        </Tooltip>
       </div>
       <form
         role="search"
@@ -128,7 +132,7 @@ export function OnlinePanel() {
           </p>
         ) : (
           <p className="mt-2 px-1 text-[11px] leading-4 text-subtle" data-testid="listen-note">
-            {t('listen.note')}
+            {t(service === 'videos' ? 'listen.noteVideos' : 'listen.note')}
           </p>
         )}
       </form>
@@ -143,6 +147,7 @@ export function OnlinePanel() {
 function StartHere() {
   const started = useListen((s) => s.open)
   const recent = useListen((s) => s.recent)
+  const service = useListenService()
   if (started) return null
   return (
     <div className="flex h-full flex-col overflow-y-auto px-5 pb-6 pt-6" data-testid="listen-start">
@@ -151,7 +156,7 @@ function StartHere() {
           <Search className="h-6 w-6" aria-hidden />
         </span>
         <p className="text-[17px] font-bold">{t('listen.startTitle')}</p>
-        <p className="mt-1.5 max-w-xs text-sm text-muted">{t('listen.startHint')}</p>
+        <p className="mt-1.5 max-w-xs text-sm text-muted">{t(service === 'videos' ? 'listen.startHintVideos' : 'listen.startHint')}</p>
       </div>
       {recent.length > 0 && (
         <section className="mt-8" aria-label={t('listen.recent')}>

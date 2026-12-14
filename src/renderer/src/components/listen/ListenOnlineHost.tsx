@@ -9,7 +9,13 @@ import { Button } from '../common/controls'
 type Box = { left: number; top: number; width: number; height: number }
 
 /**
- * Listen online (D196, D204): the <webview> with YouTube Music or Spotify. It lives here, outside the pages and the panel,
+ * Something with sound plays in the view. The muted preview YouTube plays of the video under the mouse doesn't
+ * count (D225): passing over its results never stops Resonance's music.
+ */
+const SOUND = "[...document.querySelectorAll('video, audio')].some((m) => !m.paused && !m.muted && m.volume > 0)"
+
+/**
+ * Listen online (D196, D204, D223): the <webview> with YouTube Music, YouTube or Spotify. It lives here, outside the pages and the panel,
  * so its music keeps playing while the rest of the app is used and after the panel closes (the mini player
  * too); the Listen online panel only says where it shows. Dialogs, menus, tooltips and Now Playing sit above it.
  */
@@ -63,11 +69,17 @@ function ListenView({ home }: { home: string }) {
       if (isMainFrame && errorCode !== -3) useListen.setState({ failed: true, loading: false })
     }
     // one player at a time (D198): music in the view pauses Resonance's, and media keys follow it…
+    const sound = (): Promise<boolean> => el.executeJavaScript(SOUND).then((s) => s === true, () => false)
     const onPlay = (): void => {
-      useListen.setState({ playing: true, active: true })
-      if (usePlayer.getState().isPlaying) usePlayer.getState().pause()
+      void sound().then((s) => {
+        if (!s) return
+        useListen.setState({ playing: true, active: true })
+        if (usePlayer.getState().isPlaying) usePlayer.getState().pause()
+      })
     }
-    const onPause = (): void => useListen.setState({ playing: false })
+    const onPause = (): void => {
+      void sound().then((s) => useListen.setState({ playing: s }))
+    }
     const events: [string, (e: Event) => void][] = [
       ['did-start-loading', onStart],
       ['did-stop-loading', onStop],

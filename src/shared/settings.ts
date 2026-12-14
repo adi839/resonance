@@ -2,8 +2,8 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type NormalizationMode = 'off' | 'auto' | 'track' | 'album'
 /** the right column; 'online' is Listen online (D196), never reopened by itself at start */
 export type RightPanel = 'queue' | 'lyrics' | 'info' | 'online' | null
-/** the service Listen online searches and shows (D204) */
-export type ListenServiceSetting = 'youtube' | 'spotify'
+/** the service Listen online searches and shows (D204, D223): 'youtube' is YouTube Music, 'videos' YouTube */
+export type ListenServiceSetting = 'youtube' | 'videos' | 'spotify'
 
 export interface Settings {
   onboarded: boolean
@@ -111,7 +111,7 @@ const ENUMS: Record<string, readonly unknown[]> = {
   theme: ['dark', 'light', 'system'],
   rightPanel: ['queue', 'lyrics', 'info', 'online', null],
   normalization: ['off', 'auto', 'track', 'album'],
-  listenService: ['youtube', 'spotify']
+  listenService: ['youtube', 'videos', 'spotify']
 }
 
 export function mergeSettings<T>(base: T, patch: unknown): T {

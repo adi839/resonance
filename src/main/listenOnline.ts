@@ -67,7 +67,42 @@ html { overflow-x: hidden !important; }
 html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(255, 255, 255, 0.22) transparent !important; }
 `
 
-const STYLES: Record<ListenService, string> = { youtube: LISTEN_STYLE, spotify: SPOTIFY_STYLE }
+/**
+ * Just the videos (D224), for YouTube itself (D223): as on YouTube Music, its top bar (logo, search box, sign-in)
+ * and side menu are hidden, since the panel's search box and buttons stand in for them. Its results keep the
+ * videos (with mixes, playlists and channels) and their ads; its filters, Shorts shelves, films for sale and
+ * other searches are hidden. A video's page keeps the player, its title and its channel; the buttons under it,
+ * its description, comments, shop, live chat and the videos to watch next are hidden. Results get smaller
+ * thumbnails, so their titles fit beside them in the narrow panel, and the muted preview YouTube plays under the
+ * mouse is hidden (it misplaces itself beside those thumbnails; Resonance's music doesn't stop for it, D225).
+ * The page follows the app's dark or light theme, as YouTube follows the system's. Looks only.
+ */
+export const YOUTUBE_STYLE = `
+#masthead-container, ytd-masthead, tp-yt-app-drawer#guide, ytd-mini-guide-renderer { display: none !important; }
+ytd-app { --ytd-masthead-height: 0px !important; }
+ytd-page-manager#page-manager { margin-top: 0 !important; }
+ytd-search-header-renderer, ytd-search grid-shelf-view-model, ytd-search ytd-reel-shelf-renderer, ytd-movie-renderer,
+ytd-horizontal-card-list-renderer, ytd-universal-watch-card-renderer, ytd-secondary-search-container-renderer,
+ytd-browse ytd-feed-filter-chip-bar-renderer, ytd-browse ytd-rich-shelf-renderer[is-shorts], ytd-video-preview { display: none !important; }
+ytd-watch-metadata #actions, ytd-watch-metadata #description, ytd-watch-metadata #subscribe-button,
+ytd-watch-flexy :is(#comments, #related, #secondary, #playlist, #chat, #clarify-box, #donation-shelf),
+ytd-merch-shelf-renderer, ytd-ticket-shelf-renderer, ytd-engagement-panel-section-list-renderer { display: none !important; }
+ytd-search ytd-video-renderer ytd-thumbnail.ytd-video-renderer,
+ytd-search yt-lockup-view-model :is(.ytLockupViewModelContentImage, .yt-lockup-view-model-wiz__content-image, .yt-lockup-view-model__content-image) {
+  min-width: 0 !important; max-width: 168px !important; width: 168px !important; flex: none !important; margin-right: 12px !important;
+  align-self: flex-start !important; height: auto !important; }
+ytd-search yt-lockup-view-model yt-collection-thumbnail-view-model { height: auto !important; }
+html { overflow-x: hidden !important; }
+html, body, * { scrollbar-width: thin !important; scrollbar-color: rgba(128, 128, 128, 0.45) transparent !important; }
+`
+
+const STYLES: Record<ListenService, string> = { youtube: LISTEN_STYLE, videos: YOUTUBE_STYLE, spotify: SPOTIFY_STYLE }
+
+/**
+ * What the view's pages may ask for: copying a link, and full screen for a video (D225), which fills the screen
+ * until Esc or the player's own button. Nothing else (camera, microphone, location, notifications…).
+ */
+const GRANTED = new Set(['clipboard-sanitized-write', 'fullscreen'])
 
 export interface ListenOnlineDeps {
   /** the services' home pages (local mocks in tests); null when listening online isn't available */
@@ -79,10 +114,11 @@ export interface ListenOnlineDeps {
 }
 
 /**
- * Listen online (D196–D199, D204): YouTube Music's or Spotify's own site in a <webview> of the main window.
- * The guest gets no preload and no Node, runs sandboxed in its own session, shows only the services' pages
- * (and their sign-in and cookie consent; other pages open in the browser), is granted no permission but
- * copying a link, downloads nothing, and reaches nothing at all while the feature or online services are off.
+ * Listen online (D196–D199, D204, D223): YouTube Music's, YouTube's or Spotify's own site in a <webview> of the
+ * main window. The guest gets no preload and no Node, runs sandboxed in its own session, shows only the services'
+ * pages (and their sign-in and cookie consent; other pages open in the browser), is granted no permission but
+ * copying a link and a video's full screen, downloads nothing, and reaches nothing at all while the feature or
+ * online services are off.
  */
 export class ListenOnline {
   constructor(private readonly deps: ListenOnlineDeps) {}
@@ -98,8 +134,8 @@ export class ListenOnline {
   /** The session's rules and the guard on every guest; once, before the first <webview>. */
   init(): void {
     const ses = session.fromPartition(LISTEN_PARTITION)
-    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'clipboard-sanitized-write'))
-    ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write')
+    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(GRANTED.has(permission)))
+    ses.setPermissionCheckHandler((_wc, permission) => GRANTED.has(permission))
     ses.on('will-download', (event) => event.preventDefault())
     // switched off (or online services off): the view reaches nothing, whatever is still on screen
     ses.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: !this.available() }))

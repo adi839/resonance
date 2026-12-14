@@ -172,6 +172,15 @@ const spotifyPage = (title, body) => `<!doctype html><html><head><meta charset="
 <body style="background:#121212;color:#eee;font:16px sans-serif;margin:0"><div data-testid="entity-view-top-bar" style="height:56px">Spotify top bar</div>
 <div style="padding:24px">${body}</div>
 <div style="position:fixed;bottom:0;left:0;right:0"><div data-testid="bottom-tab-navigation" style="height:70px">Home Search Your Library Premium</div></div></body></html>`
+/* …and a stand-in for YouTube itself (D223, D224): its top bar and side menu; on its results page, its filters, a
+   video (with YouTube's wide thumbnail), a Shorts shelf, a film for sale and the muted preview it plays under the
+   mouse; on a video's page, its player (play and full-screen buttons), title, channel and Subscribe, the buttons
+   under it, description, shop, comments and what to watch next. The video gives the media session a video's
+   title and channel when it plays, as YouTube does (Get this song makes a song of them, D226). */
+const ytPage = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head>
+<body style="background:#0f0f0f;color:#eee;font:16px sans-serif;margin:0"><ytd-app style="display:block"><div id="masthead-container"><ytd-masthead style="display:flex;height:56px">YouTube top bar</ytd-masthead></div>
+<tp-yt-app-drawer id="guide" style="display:block">Home Shorts Subscriptions</tp-yt-app-drawer>
+<ytd-page-manager id="page-manager" style="display:block;margin-top:56px;padding:12px">${body}</ytd-page-manager></ytd-app></body></html>`
 const ytmMock = createServer((req, res) => {
   const u = new URL(req.url, 'http://mock')
   if (u.pathname === '/ytm/song.mp3') {
@@ -179,7 +188,31 @@ const ytmMock = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': data.length })
     return res.end(data)
   }
-  res.writeHead(u.pathname.startsWith('/ytm') || u.pathname.startsWith('/spotify') ? 200 : 404, { 'content-type': 'text/html' })
+  res.writeHead(u.pathname.startsWith('/ytm') || u.pathname.startsWith('/spotify') || u.pathname.startsWith('/yt/') ? 200 : 404, { 'content-type': 'text/html' })
+  if (u.pathname === '/yt/results') {
+    const q = (u.searchParams.get('search_query') ?? '').replace(/[<>&]/g, '')
+    return res.end(ytPage('Search', `<ytd-search style="display:block"><ytd-search-header-renderer style="display:flex">Filters</ytd-search-header-renderer><h1 id="q">Results for ${q}</h1>
+      <ytd-video-renderer id="video" style="display:flex"><ytd-thumbnail class="ytd-video-renderer" style="display:block;min-width:240px;max-width:500px;flex:1">Thumbnail</ytd-thumbnail><a id="video-title" href="watch?v=nd1">Free Signal - Night Drive (Official Video)</a></ytd-video-renderer>
+      <grid-shelf-view-model id="shorts" style="display:flex">Shorts</grid-shelf-view-model>
+      <ytd-movie-renderer id="film" style="display:block">A film to buy</ytd-movie-renderer>
+      <ytd-video-preview id="preview" style="display:flex"><video id="pv" src="/ytm/song.mp3" muted></video></ytd-video-preview></ytd-search>`))
+  }
+  if (u.pathname === '/yt/watch') {
+    return res.end(ytPage('Night Drive', `<ytd-watch-flexy style="display:block"><div id="primary"><div id="player"><div id="movie_player" class="html5-video-player">
+        <video id="v" src="/ytm/song.mp3" style="width:100%;height:120px;background:#000"></video>
+        <button class="ytp-play-button" onclick="window.clicks = (window.clicks || 0) + 1; const v = document.getElementById('v'); v.paused ? v.play() : v.pause()">Play</button>
+        <button class="ytp-fullscreen-button" onclick="document.getElementById('movie_player').requestFullscreen()">Full screen</button></div></div>
+      <ytd-watch-metadata style="display:block"><h1 id="title">Free Signal - Night Drive (Official Video)</h1><div id="owner">FreeSignalVEVO <span id="subscribe-button">Subscribe</span></div>
+        <div id="actions">Like Share Save</div><div id="description">About this video</div></ytd-watch-metadata>
+      <ytd-merch-shelf-renderer id="merch" style="display:block">Shop</ytd-merch-shelf-renderer><div id="comments">Comments</div></div>
+      <div id="secondary"><div id="related">Up next</div></div></ytd-watch-flexy>
+      <script>
+        document.getElementById('v').addEventListener('play', () => {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: 'Free Signal - Night Drive (Official Video)', artist: 'FreeSignalVEVO' })
+        })
+      </script>`))
+  }
+  if (u.pathname === '/yt/') return res.end(ytPage('Mock YouTube', '<ytd-browse style="display:block"><h1>Mock YouTube home</h1></ytd-browse>'))
   const spotifySearch = /^\/spotify\/search\/song\/([^/]+)$/.exec(u.pathname)
   if (spotifySearch) {
     const q = decodeURIComponent(spotifySearch[1]).replace(/[<>&"]/g, '')
@@ -229,6 +262,7 @@ const ytmMock = createServer((req, res) => {
 await new Promise((r) => ytmMock.listen(0, '127.0.0.1', r))
 const ytmHome = `http://127.0.0.1:${ytmMock.address().port}/ytm/`
 const spotifyHome = `http://127.0.0.1:${ytmMock.address().port}/spotify/`
+const videosHome = `http://127.0.0.1:${ytmMock.address().port}/yt/`
 
 /* Mock update feed (D218): latest.yml and an "installer" on localhost, laid out like a GitHub release. The app
    never reaches GitHub in tests and never runs what it downloads: it writes update-install.json instead.
@@ -289,7 +323,7 @@ async function launch(env) {
     executablePath: packagedExe ?? electronPath,
     args: packagedExe ? chromiumArgs : [root, ...chromiumArgs],
     cwd: root,
-    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, RESONANCE_LISTEN_SPOTIFY_URL: spotifyHome, RESONANCE_UPDATE_URL: updateUrl, RESONANCE_UPDATE_DELAY_MS: '2500', LOCALAPPDATA: localAppData, ...env }
+    env: { ...process.env, ELECTRON_RENDERER_URL: '', RESONANCE_TEST_INACTIVE: '1', RESONANCE_TEST_HOOKS: '1', RESONANCE_LRCLIB_URL: lrclibUrl, RESONANCE_ANALYSIS_DELAY_MS: '1500', RESONANCE_MB_URL: `${onlineUrl}/mb/ws/2/`, RESONANCE_CAA_URL: `${onlineUrl}/caa/`, RESONANCE_LASTFM_URL: `${onlineUrl}/lastfm/2.0/`, RESONANCE_ONLINE_DELAY_MS: '3000', RESONANCE_IA_URL: `${freeUrl}/ia`, RESONANCE_CCMIXTER_URL: `${freeUrl}/cc`, RESONANCE_DOWNLOADS_DIR: downloadsDir, RESONANCE_LISTEN_URL: ytmHome, RESONANCE_LISTEN_SPOTIFY_URL: spotifyHome, RESONANCE_LISTEN_VIDEOS_URL: videosHome, RESONANCE_UPDATE_URL: updateUrl, RESONANCE_UPDATE_DELAY_MS: '2500', LOCALAPPDATA: localAppData, ...env }
   })
   const win = await app.firstWindow()
   win.on('console', (m) => {
@@ -592,8 +626,10 @@ if (g1 && g2) {
 }
 p1 = await P()
 check('drag to reorder the queue', p1.priority.join() === `${neonTracks[2].id},${neonTracks[3].id}`, p1.priority)
-// remove one with its ✕, then clear
-await win.locator('aside[aria-label="Queue"] [aria-label="Remove from queue"]').first().click({ force: true })
+// remove one with its ✕ (shown while the row is hovered: hover it again, in case the pointer moved), then clear
+const removeX = win.locator('aside[aria-label="Queue"] [aria-label="Remove from queue"]').first()
+await removeX.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " group ")][1]').hover()
+await removeX.click({ force: true })
 await sleep(200)
 const afterRemove = (await P()).priority
 await store((s) => s.addToQueue([1, 2]))
@@ -1918,14 +1954,14 @@ if (tagRow) {
   check('no results in the library: a Search online button', await win.getByTestId('search-online-empty').isVisible().catch(() => false))
 
   // the switch (D204): Spotify's pages in the same panel (here, a second local mock), the same words searched there
-  const pressed = () => win.evaluate(() => ['youtube', 'spotify'].map((s) => document.querySelector(`[data-testid="listen-service-${s}"]`)?.getAttribute('aria-pressed')))
+  const pressed = () => win.evaluate(() => ['youtube', 'videos', 'spotify'].map((s) => document.querySelector(`[data-testid="listen-service-${s}"]`)?.getAttribute('aria-pressed')))
   const firstPressed = await pressed()
   await win.getByTestId('listen-service-spotify').click()
   const onSpotify = await urlHas('/spotify/search/song/aurelia', 6000)
   await sleep(600)
   const chosen = await win.evaluate(async () => (await window.resonance.settings.get()).online.listenService)
   const nowPressed = await pressed()
-  check('the switch: YouTube Music first; Spotify searches the same words on Spotify, in the same panel, and is remembered', firstPressed.join() === 'true,false' && onSpotify && chosen === 'spotify' && nowPressed.join() === 'false,true', { firstPressed, nowPressed, url: await viewUrl(), chosen })
+  check('the switch: YouTube Music first; Spotify searches the same words on Spotify, in the same panel, and is remembered', firstPressed.join() === 'true,false,false' && onSpotify && chosen === 'spotify' && nowPressed.join() === 'false,false,true', { firstPressed, nowPressed, url: await viewUrl(), chosen })
   const spInside = await guest("JSON.stringify({ tabs: getComputedStyle(document.querySelector('[data-testid=bottom-tab-navigation]')).display, box: document.querySelector('[data-testid=search-input]').offsetParent === null, filters: getComputedStyle(document.getElementById('sticky')).display, top: getComputedStyle(document.querySelector('[data-testid=entity-view-top-bar]')).display, songs: document.getElementById('q').offsetParent !== null })")
   check('Spotify’s own Songs page, just the songs (D211): its tabs, search box, filters and top bar are hidden', spInside === JSON.stringify({ tabs: 'none', box: true, filters: 'none', top: 'none', songs: true }), spInside)
   const spNote = await win.getByTestId('listen-note').textContent()
@@ -1946,6 +1982,69 @@ if (tagRow) {
   check('Home shows Spotify’s home page; a media key presses Spotify’s own play button', !!spHome && spKey === JSON.stringify({ clicks: 1, paused: true }), { url: await viewUrl(), spKey })
   const spHomeParts = await guest("JSON.stringify(['[data-testid=home-banner]', '#songs', '#artists', '[data-testid=masthead-footer]', '[data-testid=entity-view-top-bar]'].map((s) => getComputedStyle(document.querySelector(s)).display))")
   check('Spotify’s home keeps its shelves of songs and its banner (an ad); other shelves, the footer and the top bar are hidden (D211)', spHomeParts === JSON.stringify(['block', 'block', 'none', 'none', 'none']), spHomeParts)
+  // YouTube itself (D223): the same words on its results page, just the videos (D224)
+  await win.getByTestId('listen-service-videos').click()
+  const onVideos = await urlHas('/yt/results?search_query=aurelia', 6000)
+  await sleep(700)
+  const vChosen = await win.evaluate(async () => (await window.resonance.settings.get()).online.listenService)
+  const vPressed = await pressed()
+  const vNote = await win.getByTestId('listen-note').textContent()
+  const vPh = await win.getByTestId('listen-search').getAttribute('placeholder')
+  check('YouTube searches the same words on its own results page, in the same panel; it is remembered, and the box and note name it', onVideos && vChosen === 'videos' && vPressed.join() === 'false,true,false' && vPh === 'Search YouTube' && /^YouTube’s own pages, just the videos/.test(vNote), { url: await viewUrl(), vChosen, vPressed, vPh, vNote })
+  const vParts = await guest(`JSON.stringify({ bar: getComputedStyle(document.querySelector('ytd-masthead')).display, menu: getComputedStyle(document.getElementById('guide')).display, top: getComputedStyle(document.getElementById('page-manager')).marginTop,
+    filters: getComputedStyle(document.querySelector('ytd-search-header-renderer')).display, shorts: getComputedStyle(document.getElementById('shorts')).display, film: getComputedStyle(document.getElementById('film')).display,
+    preview: getComputedStyle(document.getElementById('preview')).display, video: getComputedStyle(document.getElementById('video')).display !== 'none', thumb: Math.round(document.querySelector('ytd-thumbnail').getBoundingClientRect().width) })`)
+  check('just the videos (D224): YouTube’s top bar, side menu, filters, Shorts, films and hover preview are hidden; its videos stay, with smaller thumbnails', vParts === JSON.stringify({ bar: 'none', menu: 'none', top: '0px', filters: 'none', shorts: 'none', film: 'none', preview: 'none', video: true, thumb: 168 }), vParts)
+  await shot(win, '58d-listen-youtube')
+  // the muted preview YouTube plays under the mouse doesn't stop Resonance's music (D225)
+  await store((s) => s.play())
+  const resAgain = await until(async () => (await P()).isPlaying, 4000)
+  await guest('(() => { const v = document.getElementById("pv"); v.muted = true; return v.play().then(() => true, () => false) })()')
+  await sleep(1500)
+  const previewPlays = await guest('!document.getElementById("pv").paused')
+  const stillPlaying = (await P()).isPlaying
+  check('a muted preview playing in the view leaves Resonance’s music on (D225)', !!resAgain && previewPlays === true && stillPlaying, { resAgain: !!resAgain, previewPlays, stillPlaying })
+  await guest('document.getElementById("pv").pause()')
+  // a video's page: its player, title and channel; the rest is hidden (D224)
+  await guest('document.getElementById("video-title").click()')
+  const onWatch = await urlHas('/yt/watch?v=nd1', 6000)
+  await sleep(700)
+  const wParts = await guest(`JSON.stringify(['#title', '#owner', '#subscribe-button', '#actions', '#description', '#merch', '#comments', '#related', '#secondary'].map((s) => getComputedStyle(document.querySelector(s)).display))`)
+  check('a video’s page keeps the player, its title and channel; Subscribe, the buttons under it, the description, shop, comments and what’s next are hidden', onWatch && wParts === JSON.stringify(['block', 'block', 'none', 'none', 'none', 'none', 'none', 'none', 'none']), { url: await viewUrl(), wParts })
+  await guest('document.getElementById("v").play()')
+  const videoPausedRes = await until(async () => !(await P()).isPlaying, 5000)
+  await sleep(400)
+  await send({ type: 'toggle', key: true })
+  await sleep(700)
+  const vKey = await guest('JSON.stringify({ clicks: window.clicks || 0, paused: document.getElementById("v").paused })')
+  check('a video with sound pauses Resonance’s music; the play/pause key presses YouTube’s own play button', !!videoPausedRes && vKey === JSON.stringify({ clicks: 1, paused: true }), { videoPausedRes: !!videoPausedRes, vKey })
+  await shot(win, '58e-listen-youtube-video')
+  // Get this song from a video (D226): its title and channel make the song's title and artist
+  await win.getByTestId('listen-get-song').click()
+  await win.getByTestId('get-song').waitFor({ timeout: 3000 })
+  const vForm = await getSongForm()
+  check('Get this song on YouTube: “Free Signal - Night Drive (Official Video)” by FreeSignalVEVO is Night Drive by Free Signal', vForm.title === 'Night Drive' && vForm.artist === 'Free Signal' && vForm.from.startsWith('Filled in from the song playing'), vForm)
+  await win.keyboard.press('Escape')
+  await win.getByTestId('get-song').waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {})
+  // a video's own full-screen button fills the screen (D225); leaving it brings the window back. The window is the
+  // view's host (found whether or not it shows: a minimized one is shown again first, as full screen needs it)
+  const winState = () => app.evaluate(({ BrowserWindow, webContents }) => {
+    const host = webContents.getAllWebContents().find((x) => x.getType() === 'webview')?.hostWebContents
+    const w = host && BrowserWindow.fromWebContents(host)
+    return w ? { fs: w.isFullScreen(), size: w.getContentSize(), minimized: w.isMinimized() } : null
+  })
+  if ((await winState())?.minimized) {
+    await app.evaluate(({ BrowserWindow, webContents }) => BrowserWindow.fromWebContents(webContents.getAllWebContents().find((x) => x.getType() === 'webview').hostWebContents).restore())
+    await sleep(800)
+  }
+  const beforeFs = await winState()
+  await guest('document.querySelector(".ytp-fullscreen-button").click()')
+  const fsOn = await until(async () => (await winState())?.fs && (await guest('!!document.fullscreenElement')), 6000)
+  await guest('document.exitFullscreen().then(() => true, () => false)')
+  const fsOff = await until(async () => (await winState())?.fs === false && !(await guest('!!document.fullscreenElement')), 6000)
+  await sleep(800)
+  const afterFs = await winState()
+  check('a video’s full-screen button fills the screen (D225); leaving it brings the window back as it was', !!beforeFs && !!fsOn && !!fsOff && JSON.stringify(afterFs?.size) === JSON.stringify(beforeFs.size), { beforeFs, afterFs, fsOn: !!fsOn, fsOff: !!fsOff })
   await win.getByTestId('listen-service-youtube').click()
   check('back to YouTube Music: the same search there', await urlHas('/ytm/search?q=aurelia', 6000), await viewUrl())
 
