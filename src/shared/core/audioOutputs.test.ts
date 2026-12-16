@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   addOutput,
+  clockOrder,
   cleanOutputs,
   findDevice,
   MAX_DELAY_MS,
@@ -8,6 +9,7 @@ import {
   removeOutput,
   resolveOutputs,
   setOutputDelay,
+  type ActiveOutput,
   type OutputChoice,
   type OutputDevice
 } from './audioOutputs'
@@ -110,6 +112,24 @@ describe('resolveOutputs', () => {
   it('devices without a group are told apart by id only', () => {
     const r = resolveOutputs([pick('a'), pick('b')], [dev('a', 'A', ''), dev('b', 'B', '')])
     expect(r.active.map((a) => a.deviceId)).toEqual(['a', 'b'])
+  })
+})
+
+describe('clockOrder: which device the context’s own output goes to', () => {
+  const act = (deviceId: string, label: string): ActiveOutput => ({ choiceId: deviceId, deviceId, label, delayMs: 0 })
+  const bt1 = act('bt1', 'Headphones (Arctis) (Bluetooth)')
+  const bt2 = act('bt2', 'Headphones (AirPods) (Bluetooth)')
+  const wired = act('w', 'Speakers (Realtek High Definition Audio)')
+  it('a device that isn’t Bluetooth goes first, the rest keep their order', () => {
+    expect(clockOrder([bt1, bt2, wired], null).map((a) => a.deviceId)).toEqual(['w', 'bt1', 'bt2'])
+  })
+  it('the device that already has it keeps it, even Bluetooth', () => {
+    expect(clockOrder([wired, bt1, bt2], 'bt2').map((a) => a.deviceId)).toEqual(['bt2', 'w', 'bt1'])
+  })
+  it('all Bluetooth: the first ticked; a current device that is gone changes nothing', () => {
+    expect(clockOrder([bt1, bt2], null).map((a) => a.deviceId)).toEqual(['bt1', 'bt2'])
+    expect(clockOrder([bt1, bt2], 'gone').map((a) => a.deviceId)).toEqual(['bt1', 'bt2'])
+    expect(clockOrder([], null)).toEqual([])
   })
 })
 

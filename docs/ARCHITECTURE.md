@@ -892,11 +892,13 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
 - **Output devices** (after 1.8.0, D228–D231: `shared/core/audioOutputs.ts`, `audio/outputDevices.ts`,
   `components/settings/OutputDevices.tsx`): `playback.outputs` holds the devices ticked in Settings. With none, the
   analyser goes to the context's own output (the system default); with one, the context's `setSinkId` moves it
-  there; with several, the analyser feeds one tap per device (a `DelayNode`, a `MediaStreamAudioDestinationNode`
-  and an `<audio>` whose `setSinkId` is that device) and the context's own output is disconnected. `setOutputs`
+  there; with several, the context's own output goes to one of them (`clockOrder`: the one that has it, else a
+  device that isn't Bluetooth, else the first) through a `DelayNode`, and the analyser feeds one tap per other
+  device (a `DelayNode`, a `MediaStreamAudioDestinationNode` and an `<audio>` whose `setSinkId` is that device;
+  a stopped stream is started again, `healTap`). Changes are incremental: streams that stay are kept. `setOutputs`
   → `applyOutputs` (serial: a newer run drops an older one) resolves the saved choices against
   `enumerateDevices` (`resolveOutputs`: by id, else by name; the same hardware once; unplugged ones kept apart),
-  builds the new route before letting the old one go, and publishes an `OutputState` (`outputs` event) that
+  keeps the streams that stay, opens the new ones together, and publishes an `OutputState` (`outputs` event) that
   Settings shows. A delay alone changes in place; `devicechange` re-resolves. Listen online's own sound isn't
   routed (it plays on the default device).
 - **Edit tags** (D180): `engine.refresh(trackIds)` bumps a per-song URL version

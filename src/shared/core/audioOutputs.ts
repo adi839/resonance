@@ -106,6 +106,16 @@ export function resolveOutputs(choices: readonly OutputChoice[], devices: readon
   return { active, missing, merged }
 }
 
+/**
+ * With several devices the context's own output goes to one of them and the others get streams: the one that
+ * already has it keeps it (switching makes a gap), else a device that isn't Bluetooth (its clock is steadier, and
+ * the others follow it), else the first ticked. Returns the devices in the order to try.
+ */
+export function clockOrder(active: readonly ActiveOutput[], currentDeviceId: string | null): ActiveOutput[] {
+  const rank = (a: ActiveOutput): number => (a.deviceId === currentDeviceId ? 0 : /bluetooth/i.test(a.label) ? 2 : 1)
+  return active.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a)
+}
+
 /** Tick a device (at the end of the list); ticking it again changes nothing. */
 export function addOutput(choices: readonly OutputChoice[], device: OutputDevice): OutputChoice[] {
   if (choices.some((c) => findDevice(c, [device]))) return [...choices]

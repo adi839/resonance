@@ -1308,34 +1308,38 @@ if (canMulti) {
   await outRow(devB.id).getByRole('switch').click()
   const multi = await until(async () => {
     const o = await outState()
-    return o.mode === 'multi' && o.taps.length === 2 ? o : null
+    return o.mode === 'multi' && o.taps.length === 1 ? o : null
   }, 6000)
   const twoSaved = await outSaved()
   const outStatus1 = await outputsBox.getByTestId('outputs-status').innerText()
   const delaySliders = await outputsBox.getByTestId('output-delay').count()
-  check('ticking two devices plays on both at once: a stream for each on its own device, the context’s own output silent, the music going on', !!multi && multi.taps.every((tp) => tp.playing) && multi.taps.map((tp) => tp.sink).join() === `${devA.id},${devB.id}` && multi.toDestination === false && twoSaved.length === 2 && /Playing on 2 devices at once/.test(outStatus1) && delaySliders === 2 && (await P()).isPlaying, { multi, twoSaved: twoSaved.map((c) => c.id), outStatus1, delaySliders })
+  // one of the two has the context's own output (the clock), the other a stream on its own device
+  const tapDevice = multi?.taps[0]?.id
+  check('ticking two devices plays on both at once: one has the context’s own output, the other a stream on its own device, the music going on', !!multi && multi.taps.length === 1 && multi.taps[0].playing && multi.taps[0].sink === tapDevice && [multi.primary?.id, tapDevice].sort().join() === [devA.id, devB.id].sort().join() && multi.toDestination === false && twoSaved.length === 2 && /Playing on 2 devices at once/.test(outStatus1) && delaySliders === 2 && (await P()).isPlaying, { multi, twoSaved: twoSaved.map((c) => c.id), outStatus1, delaySliders })
   await outputsBox.screenshot({ path: join(outDir, '46b-settings-outputs.png') }).catch(() => {})
   const delaySlider = outputsBox.getByTestId('output-delay').nth(1).getByRole('slider')
   await delaySlider.focus()
   for (let i = 0; i < 5; i++) await win.keyboard.press('ArrowRight')
+  const delayOf = (o, id) => o.taps.find((tp) => tp.id === id)?.delayMs ?? (o.primary?.id === id ? o.primary.delayMs : -1)
+  const tapBefore = (await outState()).taps[0]?.uid
   const delayed = await until(async () => {
     const [s, o] = [await outSaved(), await outState()]
-    return s[1]?.delayMs === 50 && o.taps[1]?.delayMs === 50 && o.taps[0]?.delayMs === 0 ? { saved: s[1].delayMs, tap: o.taps[1].delayMs } : null
+    return s[1]?.delayMs === 50 && delayOf(o, devB.id) === 50 && delayOf(o, devA.id) === 0 ? { saved: s[1].delayMs, applied: delayOf(o, devB.id) } : null
   }, 4000)
-  const sameTaps = (await outState()).taps.length === 2
+  const sameTaps = (await outState()).taps[0]?.uid === tapBefore
   check('a device’s delay lines it up with a slower one: saved, and applied to that device only, without restarting the streams', !!delayed && sameTaps, delayed)
   // one is unplugged: the other keeps playing, the unplugged one stays in the list and comes back when plugged in
   await pretend([devA])
   const unplugged = await until(async () => {
     const o = await outState()
-    return o.mode === 'single' && o.missing.length === 1 && o.taps.length === 0 ? o : null
+    return o.mode === 'single' && o.missing.length === 1 && o.taps.length === 0 && o.primary === null ? o : null
   }, 5000)
   const absentRows = await outputsBox.getByTestId('output-row').filter({ hasText: 'Not connected' }).count()
   const stillOn = (await P()).isPlaying
   await pretend([devA, devB])
   const replugged = await until(async () => {
     const o = await outState()
-    return o.mode === 'multi' && o.taps.length === 2 && o.taps[1].delayMs === 50 ? o : null
+    return o.mode === 'multi' && o.taps.length === 1 && delayOf(o, devB.id) === 50 ? o : null
   }, 6000)
   check('an unplugged device drops out while the music goes on, stays listed as not connected, and plays again when plugged back in, with its delay', !!unplugged && absentRows === 1 && stillOn && !!replugged, { unplugged: unplugged?.mode, absentRows, stillOn, replugged: replugged?.mode })
   // one device alone: the context's own output moves there; nothing ticked: back to the default
