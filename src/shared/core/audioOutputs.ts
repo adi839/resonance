@@ -29,7 +29,8 @@ export interface ActiveOutput {
   delayMs: number
 }
 
-export const MAX_OUTPUTS = 6
+/** A safety limit for a damaged settings file: no PC has this many audio devices. */
+export const MAX_OUTPUTS = 32
 export const MAX_DELAY_MS = 500
 
 /** Chromium lists a "communications" copy of the default device: never offered, so never played twice. */

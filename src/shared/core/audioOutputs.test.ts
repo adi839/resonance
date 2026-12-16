@@ -32,8 +32,14 @@ describe('cleanOutputs (settings come from a file)', () => {
   })
   it('keeps each device once and at most MAX_OUTPUTS', () => {
     expect(cleanOutputs([pick('a'), pick('a', 'again'), pick('b')]).map((c) => c.id)).toEqual(['a', 'b'])
-    const many = Array.from({ length: 20 }, (_, i) => pick(`d${i}`))
+    const many = Array.from({ length: 100 }, (_, i) => pick(`d${i}`))
     expect(cleanOutputs(many)).toHaveLength(MAX_OUTPUTS)
+  })
+  it('keeps as many devices as a PC can have: ten are all kept', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => pick(`d${i}`, `Device ${i}`, i * 10))
+    expect(cleanOutputs(ten)).toEqual(ten)
+    const devices = ten.map((c, i) => dev(c.id, c.label, `g${i}`))
+    expect(resolveOutputs(ten, devices).active).toHaveLength(10)
   })
   it('rounds the delay and keeps it between 0 and the limit; anything else is 0', () => {
     const d = (x: unknown) => cleanOutputs([{ id: 'a', delayMs: x }])[0].delayMs
