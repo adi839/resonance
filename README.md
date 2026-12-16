@@ -27,7 +27,8 @@
 
 - 🎨 **Looks the part**: colours taken from the album art, full-screen Now Playing, smooth animations,
   dark and light themes.
-- 🎧 **Sounds right**: gapless playback, crossfade, volume normalisation and a 10-band equalizer.
+- 🎧 **Sounds right**: gapless playback, crossfade, volume normalisation and a 10-band equalizer; play on several
+  devices at once, for example speakers and headphones.
 - ✨ **Made for you**: Daily Mixes, radio, autoplay and Smart Shuffle, learned from what you play, all on
   your own computer.
 - 🔎 **Finds anything**: instant, typo-tolerant search across songs, albums, artists, playlists and lyrics.
@@ -143,7 +144,11 @@ installer over it once.
   file name. Handles libraries of 20,000+ songs without stutter.
 - **Playback**: gapless two-deck engine, **crossfade** (0–12 s; an album played in order stays gapless),
   **volume normalisation** (ReplayGain tags, or the measured loudness for songs without them) and a
-  **10-band equalizer** with presets that never clips. A queue with *Play next* / *Add to queue*, a shuffle
+  **10-band equalizer** with presets that never clips. **Output devices** (Settings → Playback): tick one to play
+  there, or several to play on all of them at once, speakers and Bluetooth headphones together; each has a
+  delay, because Bluetooth sound arrives a little later than a cable's, so you can line them up. A device
+  you unplug drops out and the music goes on; it plays again when you plug it back in. Listen online plays on
+  the default device. A queue with *Play next* / *Add to queue*, a shuffle
   that spreads artists and albums out, repeat, media keys, taskbar buttons and a tray icon; picks up where
   you left off.
 - **Mini player**: a small always-on-top window with the cover and controls. **Ctrl+Shift+M** or the

@@ -857,6 +857,8 @@ is sent before a click) and the master switch.
 <audio A> → MediaElementSource → normA(Gain) → fadeA(Gain) ┐
                                                              ├→ preamp(Gain) → EQ: 10×Biquad (31 Hz lowshelf … 16 kHz highshelf, peaking Q 1.41 between)
 <audio B> → MediaElementSource → normB(Gain) → fadeB(Gain) ┘    → volume(Gain) → analyser → destination
+                                                                                              (or, with several output devices ticked, one tap per device (D228):
+                                                                                               analyser → delay → MediaStreamDestination → <audio> + setSinkId)
 ```
 **Built in M2:** both decks, their fade gains, volume and analyser (`deck → fade → volume → analyser`), the
 pre-load, the 25 ms scheduler, gapless hand-over (standby started 35 ms early under a 10 ms micro-fade) and
@@ -887,6 +889,16 @@ can't push a full-scale song into clipping; with the EQ off every band and the p
   preferred, or when the visualizer setting is off (D55); the same rule pauses the Now Playing cover drift.
 - Error handling: a decode/network error on a deck marks the track `unplayable` for the session and skips
   to the next track.
+- **Output devices** (after 1.8.0, D228–D231: `shared/core/audioOutputs.ts`, `audio/outputDevices.ts`,
+  `components/settings/OutputDevices.tsx`): `playback.outputs` holds the devices ticked in Settings. With none, the
+  analyser goes to the context's own output (the system default); with one, the context's `setSinkId` moves it
+  there; with several, the analyser feeds one tap per device (a `DelayNode`, a `MediaStreamAudioDestinationNode`
+  and an `<audio>` whose `setSinkId` is that device) and the context's own output is disconnected. `setOutputs`
+  → `applyOutputs` (serial: a newer run drops an older one) resolves the saved choices against
+  `enumerateDevices` (`resolveOutputs`: by id, else by name; the same hardware once; unplugged ones kept apart),
+  builds the new route before letting the old one go, and publishes an `OutputState` (`outputs` event) that
+  Settings shows. A delay alone changes in place; `devicechange` re-resolves. Listen online's own sound isn't
+  routed (it plays on the default device).
 - **Edit tags** (D180): `engine.refresh(trackIds)` bumps a per-song URL version
   (`resonance://media/<id>?v=<n>`), clears a standby deck that holds an edited song, and reloads the active
   deck at the same position, playing or paused, because the audio sits at other offsets in the new file.
@@ -1156,4 +1168,5 @@ tests: colocated *.test.ts (Vitest); *.bench.test.ts run only with BENCH=1
 | After 1.4.0 ✓ | **Just the songs** (1.5.0): the panel shows only the songs, their player and its ads, through YouTube Music's own Songs filter and Spotify's Songs page; the panel's buttons work while a song plays, and YouTube Music's home scrolls again (D208–D212) |
 | After 1.6.0 ✓ | **Get this song** (1.7.0): a button in the Listen online panel keeps the song playing there in a playlist as a song you don't have, then offers a free download or five stores; never a download from the service (D219–D222) |
 | After 1.7.0 ✓ | **YouTube in Listen online** (1.8.0): YouTube itself beside YouTube Music and Spotify, just the videos and their ads, full screen, muted previews that don't stop Resonance, Get this song from a video's title; never a download (D223–D227) |
+| After 1.8.0 ✓ | **Several output devices** (1.9.0): Settings → Playback → Output devices; tick several and the sound plays on all of them at once, each with a delay to line up Bluetooth with a cable; unplugged devices drop out and come back (D228–D231) |
 | After 1.5.0 ✓ | **Updates from GitHub** (1.6.0): electron-updater with the app's GitHub releases, checks every 4 hours under the online switch, background download checked against its SHA-512, silent install when the app closes or with Restart now, Settings → Updates and the sidebar's Update ready (D213–D218) |

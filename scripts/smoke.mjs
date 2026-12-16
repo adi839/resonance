@@ -1283,6 +1283,99 @@ const xfSaved = await until(async () => {
 }, 3000)
 const xfLabel = await playbackSection.getByTestId('crossfade').innerText().catch(() => '')
 check('the crossfade slider saves its length', xfSaved === 4 && /4 s/.test(xfLabel), { xfSaved, xfLabel })
+// output devices (D228): tick several and the sound plays on all of them at once. The system's list is pretended
+// (real ids when the machine has two, so the real devices open; none of it audible: the volume is turned down)
+const prevVolume = await store((s) => s.volume)
+await store((s) => s.setVolume(0.05))
+const outputsBox = playbackSection.getByTestId('outputs')
+const outRow = (id) => outputsBox.locator(`[data-testid="output-row"][data-device="${id}"]`)
+const outState = async () => (await P()).engine.output
+const outSaved = () => win.evaluate(() => window.resonance.settings.get().then((s) => s.playback.outputs))
+const realOuts = await win.evaluate(() => window.__resonanceDebug.outputs.devices())
+const canMulti = realOuts.length >= 2
+const devA = canMulti ? { ...realOuts[0], groupId: 'test-A' } : { id: 'fake-a', label: 'Test speakers', groupId: 'test-A' }
+const devB = canMulti ? { ...realOuts[1], groupId: 'test-B' } : { id: 'fake-b', label: 'Test headphones', groupId: 'test-B' }
+const pretend = (list) => win.evaluate((l) => window.__resonanceDebug.outputs.pretend(l), list)
+await pretend([devA, devB])
+await outRow(devA.id).waitFor({ timeout: 4000 })
+await outputsBox.scrollIntoViewIfNeeded().catch(() => {})
+const outRows = await outputsBox.getByTestId('output-row').count()
+const out0 = await outState()
+const outStatus0 = await outputsBox.getByTestId('outputs-status').innerText()
+check('Settings lists the audio devices; with none ticked the sound goes to the system’s default device', outRows === 2 && out0.mode === 'default' && out0.toDestination && out0.taps.length === 0 && /system’s default/.test(outStatus0), { outRows, mode: out0.mode, outStatus0 })
+if (canMulti) {
+  await outRow(devA.id).getByRole('switch').click()
+  await outRow(devB.id).getByRole('switch').click()
+  const multi = await until(async () => {
+    const o = await outState()
+    return o.mode === 'multi' && o.taps.length === 2 ? o : null
+  }, 6000)
+  const twoSaved = await outSaved()
+  const outStatus1 = await outputsBox.getByTestId('outputs-status').innerText()
+  const delaySliders = await outputsBox.getByTestId('output-delay').count()
+  check('ticking two devices plays on both at once: a stream for each on its own device, the context’s own output silent, the music going on', !!multi && multi.taps.every((tp) => tp.playing) && multi.taps.map((tp) => tp.sink).join() === `${devA.id},${devB.id}` && multi.toDestination === false && twoSaved.length === 2 && /Playing on 2 devices at once/.test(outStatus1) && delaySliders === 2 && (await P()).isPlaying, { multi, twoSaved: twoSaved.map((c) => c.id), outStatus1, delaySliders })
+  await outputsBox.screenshot({ path: join(outDir, '46b-settings-outputs.png') }).catch(() => {})
+  const delaySlider = outputsBox.getByTestId('output-delay').nth(1).getByRole('slider')
+  await delaySlider.focus()
+  for (let i = 0; i < 5; i++) await win.keyboard.press('ArrowRight')
+  const delayed = await until(async () => {
+    const [s, o] = [await outSaved(), await outState()]
+    return s[1]?.delayMs === 50 && o.taps[1]?.delayMs === 50 && o.taps[0]?.delayMs === 0 ? { saved: s[1].delayMs, tap: o.taps[1].delayMs } : null
+  }, 4000)
+  const sameTaps = (await outState()).taps.length === 2
+  check('a device’s delay lines it up with a slower one: saved, and applied to that device only, without restarting the streams', !!delayed && sameTaps, delayed)
+  // one is unplugged: the other keeps playing, the unplugged one stays in the list and comes back when plugged in
+  await pretend([devA])
+  const unplugged = await until(async () => {
+    const o = await outState()
+    return o.mode === 'single' && o.missing.length === 1 && o.taps.length === 0 ? o : null
+  }, 5000)
+  const absentRows = await outputsBox.getByTestId('output-row').filter({ hasText: 'Not connected' }).count()
+  const stillOn = (await P()).isPlaying
+  await pretend([devA, devB])
+  const replugged = await until(async () => {
+    const o = await outState()
+    return o.mode === 'multi' && o.taps.length === 2 && o.taps[1].delayMs === 50 ? o : null
+  }, 6000)
+  check('an unplugged device drops out while the music goes on, stays listed as not connected, and plays again when plugged back in, with its delay', !!unplugged && absentRows === 1 && stillOn && !!replugged, { unplugged: unplugged?.mode, absentRows, stillOn, replugged: replugged?.mode })
+  // one device alone: the context's own output moves there; nothing ticked: back to the default
+  await outRow(devB.id).getByRole('switch').click()
+  const single = await until(async () => {
+    const o = await outState()
+    return o.mode === 'single' && o.taps.length === 0 && o.toDestination ? o : null
+  }, 5000)
+  await outRow(devA.id).getByRole('switch').click()
+  const back = await until(async () => {
+    const o = await outState()
+    return o.mode === 'default' && o.taps.length === 0 && o.toDestination && o.contextSink === '' ? o : null
+  }, 5000)
+  const savedNone = await outSaved()
+  check('one device ticked plays there alone; none ticked goes back to the system’s default', !!single && !!back && savedNone.length === 0 && (await P()).isPlaying, { single: single?.mode, back: back?.mode, savedNone: savedNone.length })
+  // a device the system won't open: the others still play, and the row says so
+  const ghost = { id: 'ghost-device', label: 'Speakers that won’t open', groupId: 'test-G' }
+  await pretend([devA, ghost])
+  await outRow(devA.id).getByRole('switch').click()
+  await outRow(ghost.id).getByRole('switch').click()
+  const refused = await until(async () => {
+    const o = await outState()
+    return o.mode === 'single' && o.failed.join() === 'ghost-device' && o.taps.length === 0 ? o : null
+  }, 6000)
+  const failedNote = await outRow(ghost.id).innerText()
+  check('a device that won’t open is skipped and marked; the music plays on the others', !!refused && /Couldn’t play here/.test(failedNote) && (await P()).isPlaying, { mode: refused?.mode, failed: refused?.failed, failedNote })
+} else {
+  // no two real outputs here (a build machine): the devices the test pretends can't open, and playback goes on
+  await outRow(devA.id).getByRole('switch').click()
+  await outRow(devB.id).getByRole('switch').click()
+  const refused = await until(async () => {
+    const o = await outState()
+    return o.mode === 'default' && o.failed.length === 2 && o.taps.length === 0 ? o : null
+  }, 6000)
+  check('fewer than two real outputs here: two pretended devices can’t open, and the music still plays on the default', !!refused && (await P()).isPlaying, refused)
+}
+await win.evaluate(() => window.resonance.settings.set({ playback: { outputs: [] } }))
+await pretend(null)
+await until(async () => ((await outState()).mode === 'default' ? true : null), 5000)
+await store((s, [v]) => s.setVolume(v), prevVolume)
 await playbackSection.scrollIntoViewIfNeeded().catch(() => {})
 await playbackSection.screenshot({ path: join(outDir, '46-settings-playback.png') }).catch(() => {})
 await win.evaluate(() => window.resonance.settings.set({ playback: { crossfadeSec: 0, eqEnabled: false, normalization: 'auto' } }))

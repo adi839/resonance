@@ -1,3 +1,5 @@
+import type { OutputChoice } from './core/audioOutputs'
+
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type NormalizationMode = 'off' | 'auto' | 'track' | 'album'
 /** the right column; 'online' is Listen online (D196), never reopened by itself at start */
@@ -18,6 +20,8 @@ export interface Settings {
     eqEnabled: boolean
     eqPreset: string
     eqBands: number[]
+    /** the audio devices ticked to play on, all at once when there are several (D228); none: the system default */
+    outputs: OutputChoice[]
   }
   autoplay: boolean
   smartShuffle: boolean
@@ -67,7 +71,8 @@ export const DEFAULT_SETTINGS: Settings = {
     preampDb: 0,
     eqEnabled: false,
     eqPreset: 'flat',
-    eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    outputs: []
   },
   autoplay: true,
   smartShuffle: true,

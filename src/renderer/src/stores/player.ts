@@ -3,7 +3,9 @@ import { emptyQueue, peekNext, reduce, type QueueAction, type QueueEnv, type Que
 import type { PlayContext, TrackRow } from '@shared/types'
 import type { EndReason } from '@shared/core/playClassifier'
 import { normalizationGainDb } from '@shared/core/audioDsp'
+import type { OutputDevice } from '@shared/core/audioOutputs'
 import { engine } from '../audio/engine'
+import { listOutputDevices, overrideOutputDevices } from '../audio/outputDevices'
 import { endReasonFor, initPlayTracker, playTracker } from '../audio/playTracker'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
@@ -458,6 +460,7 @@ export function initPlayer(): () => void {
     if (!s) return
     engine.configure({ crossfadeSec: s.playback.crossfadeSec, gapless: s.playback.gapless })
     engine.setEq({ enabled: s.playback.eqEnabled, bands: s.playback.eqBands, preampDb: s.playback.preampDb })
+    engine.setOutputs(s.playback.outputs)
     refreshGains()
   }
   const s = useSettings.getState().settings
@@ -481,6 +484,8 @@ declare global {
       store: typeof usePlayer
       media: () => Record<string, unknown>
       tracker: () => Record<string, unknown>
+      /** test hook: pretend the system offers these audio outputs (null: the real ones), and read where the sound goes */
+      outputs: { pretend: (list: OutputDevice[] | null) => void; devices: () => Promise<OutputDevice[]> }
     }
   }
 }
@@ -517,5 +522,13 @@ window.__resonanceDebug = {
     const m = navigator.mediaSession
     const art = m.metadata?.artwork?.[0]?.src ?? null
     return { title: m.metadata?.title ?? null, artist: m.metadata?.artist ?? null, state: m.playbackState, artwork: art ? art.slice(0, 22) : null }
+  },
+  outputs: {
+    pretend: (list) => {
+      overrideOutputDevices(list)
+      // the system announces a change of devices; the engine and Settings look again
+      navigator.mediaDevices?.dispatchEvent(new Event('devicechange'))
+    },
+    devices: () => listOutputDevices()
   }
 }

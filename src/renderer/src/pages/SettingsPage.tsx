@@ -6,6 +6,7 @@ import type { Settings, ThemeMode } from '@shared/settings'
 import type { AnalysisStatus } from '@shared/analysis'
 import { Button, IconButton, Pill, Slider, Switch } from '../components/common/controls'
 import { Equalizer } from '../components/settings/Equalizer'
+import { OutputDevices } from '../components/settings/OutputDevices'
 import type { NormalizationMode } from '@shared/settings'
 import { formatBytes, formatRelative } from '../lib/format'
 import { fieldClass } from '../components/playlists/PlaylistDialogs'
@@ -499,7 +500,7 @@ function HistorySection() {
 
 const NORMALIZATION: NormalizationMode[] = ['off', 'auto', 'track', 'album']
 
-/** Playback (M7): crossfade, gapless, loudness normalisation and the equalizer. */
+/** Playback (M7): crossfade, gapless, loudness normalisation, the output devices (D228) and the equalizer. */
 function PlaybackSection() {
   const playback = useSettings((st) => st.settings?.playback)
   const update = useSettings((st) => st.update)
@@ -542,6 +543,7 @@ function PlaybackSection() {
           ))}
         </div>
       </div>
+      <OutputDevices />
       <div className="mt-6">
         <Equalizer />
       </div>

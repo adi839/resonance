@@ -1,7 +1,9 @@
 import { cleanBands, dbToGain, EQ_FREQUENCIES, EQ_Q, eqPreampDb } from '@shared/core/audioDsp'
+import { cleanOutputs, MAX_DELAY_MS, resolveOutputs, type ActiveOutput, type OutputChoice, type OutputDevice } from '@shared/core/audioOutputs'
 import { mediaUrl } from '../lib/util'
+import { listOutputDevices, onOutputDevicesChange } from './outputDevices'
 
-export type EngineEvent = 'play' | 'pause' | 'ended' | 'error' | 'duration' | 'loading' | 'advance' | 'seeked'
+export type EngineEvent = 'play' | 'pause' | 'ended' | 'error' | 'duration' | 'loading' | 'advance' | 'seeked' | 'outputs'
 type Listener = (detail?: unknown) => void
 
 /** Next track is loaded this long before the current one ends (ARCHITECTURE §6). */
@@ -36,6 +38,34 @@ export interface EqConfig {
 }
 
 /**
+ * Where the sound goes (D228): 'default' = the system's default device, 'single' = the one device picked,
+ * 'multi' = every device picked at once. The lists hold the ids of the saved choices.
+ */
+export interface OutputState {
+  mode: 'default' | 'single' | 'multi'
+  /** the devices the sound goes to */
+  playing: string[]
+  /** picked, not connected now */
+  missing: string[]
+  /** picked, but the system refused to open them */
+  failed: string[]
+  /** picked, but the same hardware as an earlier one */
+  merged: string[]
+}
+
+/** One device the sound is sent to in 'multi' mode: a delay, then a stream an <audio> plays on that device. */
+interface OutputTap {
+  choiceId: string
+  deviceId: string
+  delay: DelayNode
+  dest: MediaStreamAudioDestinationNode
+  el: HTMLAudioElement
+}
+
+/** setSinkId is new in the DOM typings of some TypeScript versions: reached through this. */
+type WithSink = { setSinkId?: (id: string) => Promise<void>; sinkId?: string }
+
+/**
  * Playback engine with two decks for gapless playback and crossfade (ARCHITECTURE §6, D20):
  *
  *   <audio A> → MediaElementSource → normA → fadeA ┐
@@ -43,6 +73,8 @@ export interface EqConfig {
  *   <audio B> → MediaElementSource → normB → fadeB ┘
  *
  * norm = per-song loudness normalisation (ReplayGain or analysed loudness, D158); preamp + EQ = D157.
+ * `out` is the analyser: it goes to the context's own device (the system default, or the one device picked), or,
+ * with several devices picked, to one tap per device: out → delay → MediaStream → <audio> on that device (D228).
  *
  * The store tells the engine what comes next (`setNext`). About 20 s before the end the standby deck
  * loads that track; a 25 ms scheduler starts it just before the active deck runs out (or `crossfadeSec`
@@ -70,10 +102,25 @@ export class AudioEngine {
   private fadingOut: { deck: Deck; until: number } | null = null
   /** per-song URL version, bumped when Edit tags rewrote the file (D180) */
   private versions = new Map<number, number>()
+  /** the devices picked in Settings (D228) and what they came to */
+  private outputChoices: OutputChoice[] = []
+  private outputKey = ''
+  private outputRun = 0
+  private outputTaps: OutputTap[] = []
+  private routeKey = ''
+  private toDestination = false
+  private sinkNow = ''
+  private outputState: OutputState = { mode: 'default', playing: [], missing: [], failed: [], merged: [] }
+  private deviceTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor() {
     this.decks = [this.makeDeck('A'), this.makeDeck('B')]
     this.active = this.decks[0]
+    // a device plugged in or removed: the picked ones that are there play, the others come back when they are
+    onOutputDevicesChange(() => {
+      if (this.deviceTimer) clearTimeout(this.deviceTimer)
+      this.deviceTimer = setTimeout(() => void this.applyOutputs(), 300)
+    })
   }
 
   private makeDeck(name: 'A' | 'B'): Deck {
@@ -129,6 +176,7 @@ export class AudioEngine {
     let tail: AudioNode = preamp
     for (const b of eqNodes) tail = tail.connect(b)
     tail.connect(volume).connect(analyser).connect(ctx.destination)
+    this.toDestination = true
     for (const deck of this.decks) {
       const norm = ctx.createGain()
       norm.gain.value = dbToGain(deck.normDb)
@@ -145,6 +193,161 @@ export class AudioEngine {
     this.analyser = analyser
     this.applyVolume(0)
     this.applyEq(0)
+    void this.applyOutputs()
+  }
+
+  /* ───────── output devices (D228) ───────── */
+
+  /** The devices ticked in Settings. Nothing ticked: the system default. */
+  setOutputs(choices: unknown): void {
+    const next = cleanOutputs(choices)
+    const key = JSON.stringify(next)
+    if (key === this.outputKey) return
+    this.outputKey = key
+    this.outputChoices = next
+    void this.applyOutputs()
+  }
+
+  /** Where the sound goes now, and which picked devices are missing or refused. */
+  outputsNow(): OutputState {
+    return { ...this.outputState, playing: [...this.outputState.playing], missing: [...this.outputState.missing], failed: [...this.outputState.failed], merged: [...this.outputState.merged] }
+  }
+
+  private async setContextSink(id: string): Promise<boolean> {
+    const c = this.ctx as unknown as WithSink | null
+    if (!c?.setSinkId) return id === ''
+    if (this.sinkNow === id) return true
+    try {
+      await c.setSinkId(id)
+      this.sinkNow = id
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private closeTap(t: OutputTap): void {
+    try {
+      this.analyser?.disconnect(t.delay)
+    } catch {
+      /* not connected */
+    }
+    t.delay.disconnect()
+    t.dest.disconnect()
+    t.el.pause()
+    t.el.srcObject = null
+  }
+
+  private closeTaps(): void {
+    for (const t of this.outputTaps) this.closeTap(t)
+    this.outputTaps = []
+  }
+
+  /** One device of several: out → delay → MediaStream → an <audio> whose sound goes to that device. null if it won't open. */
+  private async openTap(ctx: AudioContext, out: AudioNode, a: ActiveOutput): Promise<OutputTap | null> {
+    const delay = ctx.createDelay(MAX_DELAY_MS / 1000)
+    delay.delayTime.value = a.delayMs / 1000
+    const dest = ctx.createMediaStreamDestination()
+    const el = new Audio()
+    el.srcObject = dest.stream
+    const tap: OutputTap = { choiceId: a.choiceId, deviceId: a.deviceId, delay, dest, el }
+    try {
+      await (el as unknown as WithSink).setSinkId?.(a.deviceId)
+      out.connect(delay).connect(dest)
+      await el.play()
+      return tap
+    } catch {
+      this.closeTap(tap)
+      return null
+    }
+  }
+
+  /**
+   * Bring the sound to the devices picked (D228). One or none: the context's own output, to that device or the
+   * system default. Several: every one through its own tap, and the context's own output goes silent. The new
+   * route is built before the old one is let go, so switching doesn't cut the music; a delay alone changes in place.
+   */
+  private async applyOutputs(): Promise<void> {
+    const run = ++this.outputRun
+    let devices: OutputDevice[] = []
+    if (this.outputChoices.length) {
+      try {
+        devices = await listOutputDevices()
+      } catch {
+        devices = []
+      }
+      if (run !== this.outputRun) return
+    }
+    const { active, missing, merged } = resolveOutputs(this.outputChoices, devices)
+    const plan: OutputState['mode'] = active.length >= 2 ? 'multi' : active.length === 1 ? 'single' : 'default'
+    const publish = (state: OutputState): void => {
+      this.outputState = state
+      this.emit('outputs')
+    }
+    publish({ mode: plan, playing: active.map((a) => a.choiceId), missing, failed: [], merged })
+    const ctx = this.ctx
+    const out = this.analyser
+    if (!ctx || !out) return // the graph is built at the first play, which comes back here
+    const key = plan === 'multi' ? `m:${active.map((a) => a.deviceId).join('|')}` : plan === 'single' ? `s:${active[0].deviceId}` : 'd'
+    if (key === this.routeKey) {
+      // the same devices: only the delays can differ
+      for (const tap of this.outputTaps) {
+        const want = active.find((a) => a.choiceId === tap.choiceId)
+        if (want) tap.delay.delayTime.setTargetAtTime(want.delayMs / 1000, ctx.currentTime, 0.02)
+      }
+      return
+    }
+    this.routeKey = ''
+    const failed: string[] = []
+    let mode = plan
+    let singleId = plan === 'single' ? active[0].deviceId : ''
+    let singleChoice = plan === 'single' ? active[0].choiceId : ''
+    if (plan === 'multi') {
+      this.closeTaps()
+      const taps: OutputTap[] = []
+      for (const a of active) {
+        const tap = await this.openTap(ctx, out, a)
+        if (run !== this.outputRun) {
+          if (tap) this.closeTap(tap)
+          for (const t of taps) this.closeTap(t)
+          return
+        }
+        if (tap) taps.push(tap)
+        else failed.push(a.choiceId)
+      }
+      if (taps.length >= 2) {
+        this.outputTaps = taps
+        if (this.toDestination) {
+          out.disconnect(ctx.destination)
+          this.toDestination = false
+        }
+        await this.setContextSink('')
+        if (run !== this.outputRun) return
+        this.routeKey = failed.length ? '' : key
+        publish({ mode: 'multi', playing: taps.map((t) => t.choiceId), missing, failed, merged })
+        return
+      }
+      // fewer than two opened: play on the one that did, or on the default
+      for (const t of taps) this.closeTap(t)
+      mode = taps.length === 1 ? 'single' : 'default'
+      singleId = taps[0]?.deviceId ?? ''
+      singleChoice = taps[0]?.choiceId ?? ''
+    }
+    this.closeTaps()
+    if (!this.toDestination) {
+      out.connect(ctx.destination)
+      this.toDestination = true
+    }
+    if (mode === 'single' && !(await this.setContextSink(singleId))) {
+      failed.push(singleChoice)
+      mode = 'default'
+      await this.setContextSink('')
+    } else if (mode === 'default') {
+      await this.setContextSink('')
+    }
+    if (run !== this.outputRun) return
+    this.routeKey = failed.length ? '' : key
+    publish({ mode, playing: mode === 'default' ? [] : [singleChoice], missing, failed, merged })
   }
 
   /** Equalizer on/off, band gains (dB) and pre-amp; applied with a short ramp, so dragging is click-free. */
@@ -455,7 +658,13 @@ export class AudioEngine {
       fading: !!this.fadingOut,
       gainDb: this.active.normDb,
       eq: this.eq.enabled ? this.eqNodes.map((b) => Math.round(b.gain.value * 10) / 10) : null,
-      preamp: this.preampNode ? Math.round(this.preampNode.gain.value * 1000) / 1000 : null
+      preamp: this.preampNode ? Math.round(this.preampNode.gain.value * 1000) / 1000 : null,
+      output: {
+        ...this.outputsNow(),
+        toDestination: this.toDestination,
+        contextSink: (this.ctx as unknown as WithSink | null)?.sinkId ?? '',
+        taps: this.outputTaps.map((t) => ({ id: t.choiceId, sink: (t.el as unknown as WithSink).sinkId ?? '', playing: !t.el.paused, delayMs: Math.round(t.delay.delayTime.value * 1000) }))
+      }
     }
   }
 }
