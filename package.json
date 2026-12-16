@@ -1,7 +1,7 @@
 {
   "name": "resonance",
   "productName": "Resonance",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "A beautiful desktop music player for your local library.",
   "main": "./out/main/index.js",
   "private": true,
