@@ -7,6 +7,7 @@ import type { OutputDevice } from '@shared/core/audioOutputs'
 import { engine } from '../audio/engine'
 import { listOutputDevices, overrideOutputDevices } from '../audio/outputDevices'
 import { endReasonFor, initPlayTracker, playTracker } from '../audio/playTracker'
+import { useButtons } from './buttons'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
 
@@ -486,6 +487,8 @@ declare global {
       tracker: () => Record<string, unknown>
       /** test hook: pretend the system offers these audio outputs (null: the real ones), and read where the sound goes */
       outputs: { pretend: (list: OutputDevice[] | null) => void; devices: () => Promise<OutputDevice[]> }
+      /** the last button press (headphones, media key, tray), as Settings shows it */
+      button: () => Record<string, unknown> | null
     }
   }
 }
@@ -530,5 +533,6 @@ window.__resonanceDebug = {
       navigator.mediaDevices?.dispatchEvent(new Event('devicechange'))
     },
     devices: () => listOutputDevices()
-  }
+  },
+  button: () => (useButtons.getState().last ? { ...useButtons.getState().last } : null)
 }

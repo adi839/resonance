@@ -11,6 +11,7 @@ import type { NormalizationMode } from '@shared/settings'
 import { formatBytes, formatRelative } from '../lib/format'
 import { fieldClass } from '../components/playlists/PlaylistDialogs'
 import { cn } from '../lib/util'
+import { useButtons } from '../stores/buttons'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useUi } from '../stores/ui'
@@ -314,7 +315,21 @@ function DownloadFolderRow({ custom, disabled }: { custom: string; disabled: boo
   )
 }
 
-/** Desktop integration (ARCHITECTURE §8): the tray, the media-key fallback and the mini player. */
+/** The last button press Resonance got, so a press on the headphones can be checked (D232). */
+function LastButton() {
+  const last = useButtons((s) => s.last)
+  const action = last ? (last.presses > 1 ? t('settings.buttonsPresses', { action: t(`settings.buttonAction.${last.type}`), n: last.presses }) : t(`settings.buttonAction.${last.type}`)) : ''
+  return (
+    <div className="mt-5" data-testid="last-button">
+      <div className="text-sm font-medium">{t('settings.buttonsLast')}</div>
+      <div className="mt-0.5 text-xs text-muted" aria-live="polite">
+        {last ? t('settings.buttonsLine', { action, via: t(`settings.buttonVia.${last.via}`), time: new Date(last.at).toLocaleTimeString() }) : t('settings.buttonsNone')}
+      </div>
+    </div>
+  )
+}
+
+/** Desktop integration (ARCHITECTURE §8): the tray, the media-key fallback, headset buttons and the mini player. */
 function DesktopSection({ settings }: { settings: Settings | null }) {
   const update = useSettings((s) => s.update)
   return (
@@ -331,6 +346,13 @@ function DesktopSection({ settings }: { settings: Settings | null }) {
         checked={settings?.ui.globalMediaKeys ?? false}
         onChange={(v) => void update({ ui: { globalMediaKeys: v } })}
       />
+      <SwitchRow
+        label={t('settings.headsetPresses')}
+        hint={t('settings.headsetPressesHint')}
+        checked={settings?.ui.headsetPresses ?? false}
+        onChange={(v) => void update({ ui: { headsetPresses: v } })}
+      />
+      <LastButton />
       <div className="mt-5 flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="text-sm font-medium">{t('settings.miniPlayer')}</div>

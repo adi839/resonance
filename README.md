@@ -144,7 +144,8 @@ installer over it once.
   file name. Handles libraries of 20,000+ songs without stutter.
 - **Playback**: gapless two-deck engine, **crossfade** (0–12 s; an album played in order stays gapless),
   **volume normalisation** (ReplayGain tags, or the measured loudness for songs without them) and a
-  **10-band equalizer** with presets that never clips. **Output devices** (Settings → Playback): tick one to play
+  **Headphone buttons** play, pause and skip (Windows sends them on its own); a headset with one button can use
+  two presses for next and three for previous (Settings → Desktop). **10-band equalizer** with presets that never clips. **Output devices** (Settings → Playback): tick one to play
   there, or several to play on all of them at once, speakers and Bluetooth headphones together; each has a
   delay, because Bluetooth sound arrives a little later than a cable's, so you can line them up. A device
   you unplug drops out and the music goes on; it plays again when you plug it back in. Listen online plays on

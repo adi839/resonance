@@ -56,6 +56,8 @@ export interface Settings {
     dynamicColor: boolean
     closeToTray: boolean
     globalMediaKeys: boolean
+    /** a headset with one button that only sends play/pause: two presses skip, three go back (D232) */
+    headsetPresses: boolean
   }
 }
 
@@ -98,7 +100,8 @@ export const DEFAULT_SETTINGS: Settings = {
     visualizer: true,
     dynamicColor: true,
     closeToTray: false,
-    globalMediaKeys: false
+    globalMediaKeys: false,
+    headsetPresses: false
   }
 }
 

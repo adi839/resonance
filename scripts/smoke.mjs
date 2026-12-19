@@ -7,6 +7,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -316,7 +317,8 @@ async function until(fn, timeout = 15000, step = 200) {
 
 // The test window opens without focus (RESONANCE_TEST_INACTIVE) so you can keep working, but Chromium stops
 // painting a window it finds covered by others: no frames, no screenshots. Keep it painting regardless.
-const chromiumArgs = ['--disable-features=CalculateNativeWinOcclusion']
+// --mute-audio: the tests play real songs through the real pipeline, but nothing comes out of the speakers.
+const chromiumArgs = ['--disable-features=CalculateNativeWinOcclusion', '--mute-audio']
 
 async function launch(env) {
   const app = await electron.launch({
@@ -687,6 +689,88 @@ await app.evaluate(() => globalThis.__resonance.desktop.pressThumbar('Pause'))
 await until(async () => !(await P()).isPlaying, 3000)
 const d2 = await until(async () => { const d = await desktop(); return d.thumbar[1]?.tooltip === 'Play' ? d : null }, 3000)
 check('taskbar "Pause" pauses and the button turns into Play', d2 && !(await P()).isPlaying, d2?.thumbar)
+
+// Headset buttons (D232): a press of the media keys is noted for Settings; with "Headset with one button" on,
+// two quick play/pause presses skip, three go back. Sent through the same hook as the media keys, never real keys.
+{
+  const press = (cmd) => app.evaluate((_e, c) => globalThis.__resonance.desktop.opts.send(c), cmd)
+  const lastButton = () => win.evaluate(() => window.__resonanceDebug.button())
+  const trackById = (p) => lib.tracks.find((x) => x.id === p.currentId)
+  await press({ type: 'toggle', key: true })
+  const single = await until(async () => { const p = await P(); return p.isPlaying ? p : null }, 3000)
+  const b1 = await lastButton()
+  check('a media key press plays, and Settings notes it', single && b1?.type === 'toggle' && b1.via === 'keys' && b1.presses === 1, { b1, playing: single?.isPlaying })
+  await win.evaluate(() => window.resonance.settings.set({ ui: { headsetPresses: true } }))
+  await sleep(300)
+  const before = (await P()).currentId
+  await press({ type: 'toggle', key: true })
+  await press({ type: 'toggle', key: true })
+  const skipped = await until(async () => { const p = await P(); return p.currentId !== before ? p : null }, 3000)
+  const b2 = await lastButton()
+  check('headset on: two quick play/pause presses skip to the next song, and it stays playing', skipped && skipped.isPlaying && b2?.type === 'next' && b2.presses === 2, { b2, before, now: skipped?.currentId, playing: skipped?.isPlaying })
+  const mid = (await P()).currentId
+  await press({ type: 'toggle', key: true })
+  await press({ type: 'toggle', key: true })
+  await press({ type: 'toggle', key: true })
+  const back = await until(async () => { const p = await P(); return p.currentId !== mid ? p : null }, 3000)
+  const b3 = await lastButton()
+  check('…three presses go back, and it stays playing', back && back.isPlaying && b3?.type === 'prev' && b3.presses === 3, { b3, mid, now: back?.currentId })
+  await press({ type: 'toggle', key: true })
+  await sleep(150)
+  const waiting = (await P()).isPlaying
+  const paused = await until(async () => !(await P()).isPlaying, 3000)
+  check('…one press waits a moment for a second one, then pauses', waiting && paused)
+  await win.evaluate(() => window.resonance.settings.set({ ui: { headsetPresses: false } }))
+  await sleep(300)
+  await press({ type: 'toggle', key: true })
+  const instant = await until(async () => (await P()).isPlaying, 250, 25)
+  check('headset off: a press acts at once', !!instant)
+  await press({ type: 'toggle', key: true })
+  await until(async () => !(await P()).isPlaying, 3000)
+
+  // The real path of headphone buttons: Windows' media controls (SMTC). Sent to this app's own session only
+  // (title and artist matched exactly), never to another app's.
+  if (process.platform === 'win32') {
+    let t = trackById(await P())
+    const smtc = (mode, repeat = 1) => {
+      try {
+        return JSON.parse(execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'smtc.ps1'), '-Mode', mode, '-Title', t.title, '-Artist', t.artist, '-Repeat', String(repeat)], { encoding: 'utf8', timeout: 30000 }))
+      } catch (e) { return { error: String(e).slice(0, 160) } }
+    }
+    const listed = smtc('list')
+    const mine = Array.isArray(listed) ? listed.find((s) => s.title === t.title && s.artist === t.artist) : null
+    if (!mine) {
+      report.console.push(`[warning] Windows media controls didn't list this song, so headphone buttons weren't tried: ${JSON.stringify(listed).slice(0, 160)}`)
+    } else {
+      const s1 = smtc('toggle')
+      const viaWin = await until(async () => (await P()).isPlaying, 3000)
+      const w1 = await lastButton()
+      check('Windows media controls: a headphone play/pause press plays', Array.isArray(s1) && s1.some((s) => s.sent?.endsWith('True')) && viaWin && w1?.via === 'windows', { s1, w1 })
+      const idNow = (await P()).currentId
+      smtc('next')
+      const winNext = await until(async () => { const p = await P(); return p.currentId !== idNow ? p : null }, 3000)
+      check('Windows media controls: a headphone "next" press skips', !!winNext && winNext.isPlaying)
+      const id2 = (await P()).currentId
+      t = trackById(await P()) // the media session names the song now playing
+      await win.evaluate(() => window.__resonanceDebug.store.getState().seek(20000))
+      await sleep(300)
+      smtc('prev')
+      // past the first seconds "previous" restarts the song, like every player; either way the press arrived
+      const winPrev = await until(async () => { const p = await P(); return p.currentId !== id2 || p.positionMs < 15000 ? p : null }, 3000)
+      check('Windows media controls: a headphone "previous" press goes back', !!winPrev)
+      await win.evaluate(() => window.resonance.settings.set({ ui: { headsetPresses: true } }))
+      await sleep(300)
+      const t2 = trackById(await P())
+      const id3 = (await P()).currentId
+      try { execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'smtc.ps1'), '-Mode', 'toggle', '-Title', t2.title, '-Artist', t2.artist, '-Repeat', '2'], { encoding: 'utf8', timeout: 30000 }) } catch {}
+      const twice = await until(async () => { const p = await P(); return p.currentId !== id3 ? p : null }, 3000)
+      check('Windows media controls, headset on: two quick presses skip', !!twice)
+      await win.evaluate(() => window.resonance.settings.set({ ui: { headsetPresses: false } }))
+      await win.evaluate(() => window.__resonanceDebug.store.getState().pause())
+    }
+  }
+  await sleep(300)
+}
 
 /* ───────── 3b. M3: dynamic colour, Now Playing, visualizer, shortcuts ───────── */
 const colors = () =>
@@ -1705,7 +1789,7 @@ await desktopSection.getByRole('switch', { name: 'Close to the tray' }).click()
 const trayOn = await until(() => win.evaluate(() => window.resonance.settings.get().then((s) => s.ui.closeToTray || null)), 2000)
 await desktopSection.getByRole('switch', { name: 'Close to the tray' }).click()
 const trayOff = await until(() => win.evaluate(() => window.resonance.settings.get().then((s) => !s.ui.closeToTray || null)), 2000)
-check('Settings has the tray and media-key switches', !!trayOn && !!trayOff && (await desktopSection.getByRole('switch').count()) === 2)
+check('Settings has the tray and media-key switches', !!trayOn && !!trayOff && (await desktopSection.getByRole('switch').count()) === 3)
 
 // storage: sizes, then clear the cache
 const storageSection = win.locator('section').filter({ has: win.getByRole('heading', { name: 'Storage', exact: true }) })
